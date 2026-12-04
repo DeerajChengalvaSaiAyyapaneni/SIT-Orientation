@@ -4,8 +4,9 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "dev": "wrangler pages dev",
-    "deploy": "wrangler pages deploy",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "go-live": "node scripts/go-live.mjs",
     "db:init": "wrangler d1 execute orientation-portal --remote --file=schema.sql",
     "db:init:local": "wrangler d1 execute orientation-portal --local --file=schema.sql"
   },

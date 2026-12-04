@@ -214,6 +214,19 @@ function download(bytes, filename, mime) {
   return new Response(bytes, { headers: { 'content-type': mime, 'content-disposition': `attachment; filename="${filename.replace(/[^\w .()-]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(filename)}`, 'cache-control': 'no-store' } });
 }
 
+// Creates the tables on first use, so no manual database step is needed after deploying.
+let schemaReady = false;
+async function ensureSchema(env, origin) {
+  if (schemaReady) return;
+  const ok = await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='activity'").first();
+  if (!ok) {
+    const sql = await (await env.ASSETS.fetch(new URL('/schema.sql', origin))).text();
+    const stmts = sql.split(';').map((x) => x.replace(/--.*$/gm, '').trim()).filter(Boolean);
+    await env.DB.batch(stmts.map((x) => env.DB.prepare(x)));
+  }
+  schemaReady = true;
+}
+
 // ---------------------------------------------------------------- router
 export async function onRequest(context) {
   const { request, env, params } = context;
@@ -224,6 +237,7 @@ export async function onRequest(context) {
   const [area, ...rest] = parts;
   if (!env.DB) return bad('D1 database binding "DB" is not configured. See README.', 500);
   try {
+    await ensureSchema(env, origin);
     if (area === 'public') return await publicApi(context, rest, m, origin);
     if (area === 'staff') return await staffApi(context, rest, m, origin, url);
     return bad('Not found', 404);

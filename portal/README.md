@@ -1,6 +1,6 @@
 # Student Orientation Portal
 
-A no-login web portal for student orientation, built for **Cloudflare Pages** (static site + Pages Functions + D1 database).
+A no-login web portal for student orientation, built for **Cloudflare Workers** (static assets + API + D1 database).
 
 **Students** open the site, enter their details, choose their course, then complete:
 1. **Pre-Training Review (PTR)**: a placeholder form for now. Swap in your PTR link or questions under Staff > Settings > PTR form.
@@ -20,35 +20,36 @@ A no-login web portal for student orientation, built for **Cloudflare Pages** (s
 
 ## 1. Deploy to Cloudflare (about 10 minutes)
 
-You need a free Cloudflare account and Node.js 18+.
+The portal is a **Cloudflare Worker with static assets** and a **D1 database**. The database is created automatically on the first deploy, and its tables are created on the first visit. No KV or R2 is needed.
 
+### Option A: from GitHub, in the Cloudflare dashboard (no software to install)
+1. Put the contents of the `portal` folder in a GitHub repo (`wrangler.toml` should be at the top level of the repo).
+2. In Cloudflare, go to **Workers & Pages > Create > Import a repository** and pick the repo.
+3. Build settings:
+   - **Root directory**: leave empty if `wrangler.toml` is at the top of the repo. If the repo has a `portal` folder at the top, enter `portal`.
+   - **Build command**: leave empty
+   - **Deploy command**: `npx wrangler deploy`
+4. Deploy. Your link is shown on the Worker's page, for example `https://orientation-portal.<your-subdomain>.workers.dev`. Students use that link, and staff add `/staff.html`.
+
+Every push to the repo redeploys automatically.
+
+### Option B: from your computer
+Install Node.js LTS (https://nodejs.org). Open a terminal in the `portal` folder and run:
 ```bash
 npm install
-npx wrangler login
-
-# create the database and copy the printed database_id into wrangler.toml
-npx wrangler d1 create orientation-portal
-
-# create the tables
-npm run db:init
-
-# deploy (the first run creates the Pages project)
-npm run deploy
+npm run go-live
 ```
+Log in to Cloudflare in the browser window that opens. The script deploys the portal and prints the live link.
 
-Then, in the Cloudflare dashboard, go to **Workers & Pages > orientation-portal > Settings > Bindings** and check that the D1 binding is `DB` pointing at `orientation-portal`. `wrangler.toml` normally sets this for you.
+**Custom domain:** Worker > Settings > Domains & Routes > Add > Custom domain (for example `orientation.yourcollege.edu.au`). Then set `PORTAL_URL` to that address so links in emails and Teams use it.
 
-**Deploy from GitHub instead (optional):** push this folder to a repo. In Cloudflare, go to Workers & Pages > Create > Pages > Connect to Git. Leave the build command empty and set the build output directory to `public`. Add the D1 binding `DB` under Settings > Bindings, and run `npm run db:init` once.
-
-**Custom domain:** Pages project > Custom domains (for example `orientation.yourcollege.edu.au`). Then set `PORTAL_URL` to that address (see section 2) so links in emails and Teams use it.
-
-**Run it locally:** `npm run db:init:local && npm run dev`, then open http://localhost:8788.
+**Run it locally:** `npm run dev`, then open http://localhost:8787.
 
 ---
 
 ## 2. Connect Outlook, Teams and SharePoint
 
-All settings are **environment variables**. Add them under Pages project > **Settings > Variables and Secrets** (choose *Encrypt* for secrets), then redeploy. Staff > Settings > Integration status shows what is connected.
+All settings are **environment variables**. Add them under the Worker's **Settings > Variables and Secrets** (choose *Encrypt* for secrets), then redeploy. Staff > Settings > Integration status shows what is connected.
 
 | Variable | What it does |
 |---|---|
@@ -122,10 +123,10 @@ python3 tools/build_llnd.py path/to/folder-with-LLND-docx public/llnd
 The file name must start with the course code and include "level N", for example `ICT60220_LLND_AQF_level_6_Student_Guide.docx`. This rebuilds `public/llnd/forms.json` and `public/llnd/templates/*.docx`. Redeploy afterwards and add the course in Settings. To change the attendance declaration wording, edit `public/declaration/declaration.json` and run `python3 tools/build_declaration.py`.
 
 ## 6. Good to know
-- **No logins** (as requested): anyone who has the portal address can open the staff pages and student data. To restrict staff pages to people in your organisation later without changing any code, add **Cloudflare Zero Trust > Access** for the paths `/staff.html` and `/api/staff/*` with your Microsoft 365 email domain. The free plan covers up to 50 users. Leave `/` and `/api/public/*` open for students.
+- **No logins** (as requested): anyone who has the portal address can open the staff pages and student data. To restrict staff pages to people in your organisation later without changing any code, add **Cloudflare Zero Trust > Access** for the paths `/staff*` and `/api/staff/*` with your Microsoft 365 email domain. The free plan covers up to 50 users. Leave `/` and `/api/public/*` open for students.
 - Uploaded files (digital literacy tasks) can be up to 1.8 MB each. Large photos are shrunk automatically.
 - Student progress is saved in the browser, so a student can close the page and continue on the same device.
-- If you have many students at once and see "exceeded CPU" errors, switch the project to the Workers Paid plan ($5/month).
+- If you have many students at once and see "exceeded CPU" errors, switch to the Workers Paid plan ($5/month).
 
 ## Project layout
 ```
@@ -136,6 +137,7 @@ public/                  static site (served as-is, no build step)
   llnd/forms.json        LLND questions (generated)
   llnd/templates/*.docx  original LLND documents with answer placeholders (generated)
   declaration/           attendance & extension declaration text + Word template
+src/worker.js            Worker entry: serves public/ and routes /api/* to the API
 functions/api/[[path]].js   API (D1 storage, document filling, PDF, email, Teams)
 functions/_lib/          docx filler, Microsoft Graph, Teams/Flow, default settings
 schema.sql               database tables

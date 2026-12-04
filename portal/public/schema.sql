@@ -1,0 +1,99 @@
+-- Orientation portal schema (Cloudflare D1 / SQLite). Safe to run more than once.
+CREATE TABLE IF NOT EXISTS students (
+  id TEXT PRIMARY KEY,
+  first_name TEXT NOT NULL,
+  last_name TEXT NOT NULL,
+  email TEXT, phone TEXT, dob TEXT,
+  student_number TEXT, usi TEXT,
+  nationality TEXT, address TEXT,
+  course_code TEXT, course_name TEXT,
+  orientation_date TEXT,
+  enrol_start TEXT, enrol_end TEXT,
+  timetable_id TEXT,
+  status TEXT DEFAULT 'orientation',
+  progress TEXT DEFAULT '{}',
+  notes TEXT,
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_students_created ON students(created_at);
+CREATE INDEX IF NOT EXISTS idx_students_course ON students(course_code);
+
+CREATE TABLE IF NOT EXISTS submissions (
+  id TEXT PRIMARY KEY,
+  student_id TEXT NOT NULL,
+  kind TEXT NOT NULL,            -- 'llnd' | 'ptr'
+  form_code TEXT,
+  data TEXT NOT NULL,            -- JSON: { fields, answers }
+  signature TEXT,                -- data URL (PNG)
+  marking TEXT DEFAULT '{}',     -- JSON: assessor marking sheet
+  outcomes TEXT DEFAULT '{}',    -- JSON: { question_id: 'y' | 'n' }
+  status TEXT DEFAULT 'submitted',
+  notify TEXT DEFAULT '{}',      -- JSON: delivery results (email / teams / flow)
+  file_url TEXT,                 -- SharePoint / OneDrive link of the filled document
+  file_item_id TEXT,
+  handover_at TEXT,
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_sub_student ON submissions(student_id);
+
+CREATE TABLE IF NOT EXISTS uploads (
+  id TEXT PRIMARY KEY,
+  submission_id TEXT, student_id TEXT, question_id TEXT,
+  filename TEXT, mime TEXT, size INTEGER,
+  data BLOB,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_up_sub ON uploads(submission_id);
+
+CREATE TABLE IF NOT EXISTS timetables (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  course_code TEXT,
+  location TEXT,
+  start_date TEXT, end_date TEXT,
+  sessions TEXT DEFAULT '[]',    -- JSON: [{ day, start, end, unit, trainer, room, mode }]
+  breaks TEXT DEFAULT '[]',      -- JSON: [{ from, to, label }]
+  notes TEXT,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS payment_plans (
+  id TEXT PRIMARY KEY,
+  student_id TEXT NOT NULL,
+  title TEXT,
+  total REAL, deposit REAL,
+  frequency TEXT, count INTEGER,
+  start_date TEXT,
+  schedule TEXT DEFAULT '[]',    -- JSON: [{ n, due, amount, paid }]
+  request_notes TEXT,
+  status TEXT DEFAULT 'draft',
+  created_at TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_pp_student ON payment_plans(student_id);
+
+CREATE TABLE IF NOT EXISTS key_dates (
+  id TEXT PRIMARY KEY,
+  student_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  date TEXT NOT NULL,
+  category TEXT,
+  notes TEXT,
+  done INTEGER DEFAULT 0,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_kd_date ON key_dates(date);
+
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT
+);
+
+CREATE TABLE IF NOT EXISTS activity (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at TEXT DEFAULT (datetime('now')),
+  student_id TEXT,
+  action TEXT,
+  detail TEXT
+);
