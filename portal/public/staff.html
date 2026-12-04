@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Staff - Orientation Portal</title>
+  <link rel="stylesheet" href="/assets/app.css">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23a8507c'/><text x='16' y='22' font-size='16' text-anchor='middle' fill='white' font-family='Arial' font-weight='bold'>O</text></svg>">
+</head>
+<body>
+  <header class="topbar">
+    <div class="inner">
+      <a class="brand" href="#/"><span class="logo" id="logo">O</span><span><span id="org">Orientation Portal</span> <span class="muted small" style="font-weight:500">Staff</span></span></a>
+      <nav id="nav">
+        <a href="#/" data-nav="">Dashboard</a>
+        <a href="#/students" data-nav="students">Students</a>
+        <a href="#/timetables" data-nav="timetables">Timetables</a>
+        <a href="#/dates" data-nav="dates">Key dates</a>
+        <a href="#/reports" data-nav="reports">Reports</a>
+        <a href="#/settings" data-nav="settings">Settings</a>
+        <a href="/" target="_blank">Student portal &#8599;</a>
+      </nav>
+    </div>
+  </header>
+  <main class="wrap" id="app"><div class="empty"><span class="spinner dark"></span></div></main>
+  <script src="/vendor/jszip.min.js" defer></script>
+  <script src="/vendor/docx-preview.min.js" defer></script>
+  <script type="module" src="/assets/staff.js"></script>
+</body>
+</html>
