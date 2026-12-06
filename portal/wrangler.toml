@@ -1,6 +1,6 @@
 # Cloudflare Workers config. Works with `npx wrangler deploy` and with
 # Cloudflare dashboard > Workers & Pages > Import a repository (Workers Builds).
-name = "orientation-portal"
+name = "sit-orientation"
 main = "src/worker.js"
 compatibility_date = "2025-09-01"
 compatibility_flags = ["nodejs_compat"]
