@@ -99,12 +99,12 @@ function runText(value) {
     .join('</w:t><w:br/><w:t xml:space="preserve">');
 }
 
-function signatureXml(w, h) {
+function signatureXml(w, h, id = 9001) {
   const cx = Math.round(w), cy = Math.round(h);
   return '</w:t><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="' + cx + '" cy="' + cy + '"/>' +
-    '<wp:docPr id="9001" name="Student signature"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">' +
+    '<wp:docPr id="' + id + '" name="Student signature"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">' +
     '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">' +
-    '<pic:nvPicPr><pic:cNvPr id="9001" name="signature.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rIdPortalSig1"/>' +
+    '<pic:nvPicPr><pic:cNvPr id="' + id + '" name="signature.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rIdPortalSig1"/>' +
     '<a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="' + cx + '" cy="' + cy + '"/></a:xfrm>' +
     '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing><w:t xml:space="preserve">';
 }
@@ -121,19 +121,20 @@ async function writeText(e, str) {
 /**
  * Fill a tokenised template.
  * Tokens: {{f:x}} student fields, {{a:x}} answers, {{m:x}} assessor marking text,
- *         {{c:QID_y|n}} outcome checkboxes, {{s:student_sig}} signature image.
+ *         {{c:QID_y|n}} outcome checkboxes, {{t:QID_value}} a tick when choices[QID] === value, {{s:student_sig}} signature image.
  * @param {Uint8Array} template
  * @param {{fields?:object, answers?:object, marking?:object, outcomes?:object, signaturePng?:Uint8Array}} data
  *   outcomes: { reading_q1: 'y' | 'n' }
  * @returns {Promise<Blob>}
  */
-export async function fillDocx(template, { fields = {}, answers = {}, marking = {}, outcomes = {}, signaturePng = null }) {
+export async function fillDocx(template, { fields = {}, answers = {}, marking = {}, outcomes = {}, choices = {}, signaturePng = null }) {
   const entries = readEntries(template);
   const doc = entries.find((e) => e.name === 'word/document.xml');
   if (!doc) throw new Error('word/document.xml missing');
   let xml = await readText(doc);
   const sig = signaturePng && signaturePng.length > 100 ? signaturePng : null;
-  xml = xml.replace(/\{\{([afmcs]):([a-zA-Z0-9_]+)\}\}/g, (_, kind, key) => {
+  let sigN = 0;
+  xml = xml.replace(/\{\{([afmcst]):([a-zA-Z0-9_]+)\}\}/g, (_, kind, key) => {
     if (kind === 'f') return runText(fields[key]);
     if (kind === 'a') return runText(answers[key]);
     if (kind === 'm') return runText(marking[key]);
@@ -141,7 +142,11 @@ export async function fillDocx(template, { fields = {}, answers = {}, marking = 
       const i = key.lastIndexOf('_');
       return outcomes[key.slice(0, i)] === key.slice(i + 1) ? '\u2612' : '\u2610';
     }
-    if (kind === 's') return sig ? signatureXml(1645920, 548640) : runText(fields.signature_text || '');
+    if (kind === 't') {
+      const i = key.lastIndexOf('_');
+      return String(choices[key.slice(0, i)] ?? '') === key.slice(i + 1) ? '\u2713' : '';
+    }
+    if (kind === 's') return sig ? signatureXml(1645920, 548640, 9001 + sigN++) : runText(fields.signature_text || '');
     return '';
   });
   await writeText(doc, xml);

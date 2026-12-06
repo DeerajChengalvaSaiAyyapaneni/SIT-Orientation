@@ -1,0 +1,898 @@
+{
+ "title": "Pre-Training Review Form",
+ "intro": [
+  "The Pre-training Review form assists RTO staff and yourself to determine whether this course is the most suitable for you and to also identify any support needs you may have once you commence your studies and to help you succeed in your chosen course.",
+  "The review also helps to identify skills recognition and credit transfers when applying for a vocational education course. This assists to determine your competencies, including your literacy and numeracy skills before you commence the training."
+ ],
+ "pages": [
+  {
+   "title": "Section 1: Personal Information",
+   "questions": [
+    {
+     "id": "full_name",
+     "type": "text",
+     "label": "Full name",
+     "required": true,
+     "field": true
+    },
+    {
+     "id": "dob",
+     "type": "date",
+     "label": "Date of birth",
+     "required": true,
+     "field": true
+    },
+    {
+     "id": "gender",
+     "type": "select",
+     "label": "Gender",
+     "options": [
+      "Male",
+      "Female",
+      "Other",
+      "Prefer not to say"
+     ],
+     "required": true,
+     "field": true
+    },
+    {
+     "id": "email",
+     "type": "email",
+     "label": "Email contact",
+     "required": true,
+     "field": true
+    },
+    {
+     "id": "phone",
+     "type": "text",
+     "label": "Phone contact",
+     "required": true,
+     "field": true
+    }
+   ]
+  },
+  {
+   "title": "Section 2: Course Information",
+   "questions": [
+    {
+     "id": "course_code",
+     "type": "text",
+     "label": "2.1 Course code",
+     "required": true,
+     "field": true
+    },
+    {
+     "id": "course_title",
+     "type": "text",
+     "label": "Course title",
+     "required": true,
+     "field": true
+    },
+    {
+     "id": "credit_transfer",
+     "type": "choice",
+     "label": "2.2 Do you wish to apply for ‘Credit Transfers’?",
+     "help": "If yes, please provide a certified copy of an academic transcript certificate or statement of results for the courses/units of competency you wish to apply for Credit Transfer.",
+     "options": [
+      {
+       "v": "yes",
+       "t": "Yes"
+      },
+      {
+       "v": "no",
+       "t": "No"
+      }
+     ],
+     "required": true
+    },
+    {
+     "id": "rpl",
+     "type": "choice",
+     "label": "2.3 Do you wish to apply for RPL?",
+     "help": "If yes, further information will be provided at the time of enrolment by your trainer.",
+     "options": [
+      {
+       "v": "yes",
+       "t": "Yes"
+      },
+      {
+       "v": "no",
+       "t": "No"
+      }
+     ],
+     "required": true
+    }
+   ]
+  },
+  {
+   "title": "Section 3: Digital literacy",
+   "questions": [
+    {
+     "id": "q3_1",
+     "type": "choice",
+     "label": "3.1 How would you rate your skills in the use of digital technologies?",
+     "options": [
+      {
+       "v": "beginner",
+       "t": "Beginner"
+      },
+      {
+       "v": "limited",
+       "t": "Limited"
+      },
+      {
+       "v": "capable",
+       "t": "Capable"
+      },
+      {
+       "v": "advanced",
+       "t": "Advanced"
+      }
+     ],
+     "required": true
+    },
+    {
+     "id": "q3_2",
+     "type": "choice",
+     "label": "3.2 Do you regularly use any of the following digital technologies?",
+     "help": "Smart phone, Laptop/computer/notebook computer, Applications Microsoft Word, Excel, PowerPoint and Email, Internet & Other",
+     "options": [
+      {
+       "v": "beginner",
+       "t": "Beginner"
+      },
+      {
+       "v": "limited",
+       "t": "Limited"
+      },
+      {
+       "v": "capable",
+       "t": "Capable"
+      },
+      {
+       "v": "advanced",
+       "t": "Advanced"
+      }
+     ],
+     "required": true
+    },
+    {
+     "id": "q3_3",
+     "type": "choice",
+     "label": "3.3 I am comfortable communicating with others?",
+     "options": [
+      {
+       "v": "sa",
+       "t": "Strongly agree"
+      },
+      {
+       "v": "a",
+       "t": "Agree"
+      },
+      {
+       "v": "n",
+       "t": "Neutral"
+      },
+      {
+       "v": "d",
+       "t": "Disagree"
+      },
+      {
+       "v": "sd",
+       "t": "Strongly disagree"
+      }
+     ],
+     "required": true
+    },
+    {
+     "id": "q3_4",
+     "type": "choice",
+     "label": "3.4 I am comfortable problem-solving on my own?",
+     "options": [
+      {
+       "v": "sa",
+       "t": "Strongly agree"
+      },
+      {
+       "v": "a",
+       "t": "Agree"
+      },
+      {
+       "v": "n",
+       "t": "Neutral"
+      },
+      {
+       "v": "d",
+       "t": "Disagree"
+      },
+      {
+       "v": "sd",
+       "t": "Strongly disagree"
+      }
+     ],
+     "required": true
+    },
+    {
+     "id": "q3_5",
+     "type": "choice",
+     "label": "3.5 I am comfortable learning something new?",
+     "options": [
+      {
+       "v": "sa",
+       "t": "Strongly agree"
+      },
+      {
+       "v": "a",
+       "t": "Agree"
+      },
+      {
+       "v": "n",
+       "t": "Neutral"
+      },
+      {
+       "v": "d",
+       "t": "Disagree"
+      },
+      {
+       "v": "sd",
+       "t": "Strongly disagree"
+      }
+     ],
+     "required": true
+    },
+    {
+     "id": "q3_6",
+     "type": "choice",
+     "label": "3.6 I am comfortable watching videos (YouTube, etc.) and using social media",
+     "options": [
+      {
+       "v": "sa",
+       "t": "Strongly agree"
+      },
+      {
+       "v": "a",
+       "t": "Agree"
+      },
+      {
+       "v": "n",
+       "t": "Neutral"
+      },
+      {
+       "v": "d",
+       "t": "Disagree"
+      },
+      {
+       "v": "sd",
+       "t": "Strongly disagree"
+      }
+     ],
+     "required": true
+    },
+    {
+     "id": "q3_7",
+     "type": "choice",
+     "label": "3.7 I am comfortable in creating, editing different documents.",
+     "options": [
+      {
+       "v": "sa",
+       "t": "Strongly agree"
+      },
+      {
+       "v": "a",
+       "t": "Agree"
+      },
+      {
+       "v": "n",
+       "t": "Neutral"
+      },
+      {
+       "v": "d",
+       "t": "Disagree"
+      },
+      {
+       "v": "sd",
+       "t": "Strongly disagree"
+      }
+     ],
+     "required": true
+    },
+    {
+     "id": "q3_8",
+     "type": "choice",
+     "label": "3.8 I am comfortable researching on the internet and sending emails.",
+     "options": [
+      {
+       "v": "sa",
+       "t": "Strongly agree"
+      },
+      {
+       "v": "a",
+       "t": "Agree"
+      },
+      {
+       "v": "n",
+       "t": "Neutral"
+      },
+      {
+       "v": "d",
+       "t": "Disagree"
+      },
+      {
+       "v": "sd",
+       "t": "Strongly disagree"
+      }
+     ],
+     "required": true
+    },
+    {
+     "id": "q3_9",
+     "type": "choice",
+     "label": "3.9 I am comfortable in using different applications and programs.",
+     "options": [
+      {
+       "v": "sa",
+       "t": "Strongly agree"
+      },
+      {
+       "v": "a",
+       "t": "Agree"
+      },
+      {
+       "v": "n",
+       "t": "Neutral"
+      },
+      {
+       "v": "d",
+       "t": "Disagree"
+      },
+      {
+       "v": "sd",
+       "t": "Strongly disagree"
+      }
+     ],
+     "required": true
+    },
+    {
+     "id": "q3_10",
+     "type": "choice",
+     "label": "3.10 Do you have access to a computer at home with a reliable internet connection to study?",
+     "options": [
+      {
+       "v": "yes",
+       "t": "Yes"
+      },
+      {
+       "v": "no",
+       "t": "No"
+      }
+     ],
+     "required": true,
+     "asText": true
+    }
+   ]
+  },
+  {
+   "title": "Section 4: Adequate Information Provided",
+   "text": "To enable you to make an informed decision about whether or not to proceed with your course application, you should have access to all the information below. If ‘Yes’ you have the information you need, please tick the relevant box. If you tick the ‘No, require more information’ box for any item, a RTO representative will provide you additional information related to the topic.",
+   "questions": [
+    {
+     "type": "heading",
+     "label": "4.1 Course Information"
+    },
+    {
+     "id": "info1",
+     "type": "choice",
+     "label": "Entry requirements for your proposed course",
+     "options": [
+      {
+       "v": "yes",
+       "t": "Yes"
+      },
+      {
+       "v": "no",
+       "t": "No, require more information"
+      }
+     ],
+     "required": true
+    },
+    {
+     "id": "info2",
+     "type": "choice",
+     "label": "Content of your proposed course",
+     "options": [
+      {
+       "v": "yes",
+       "t": "Yes"
+      },
+      {
+       "v": "no",
+       "t": "No, require more information"
+      }
+     ],
+     "required": true
+    },
+    {
+     "id": "info3",
+     "type": "choice",
+     "label": "Duration and holidays of your proposed course",
+     "options": [
+      {
+       "v": "yes",
+       "t": "Yes"
+      },
+      {
+       "v": "no",
+       "t": "No, require more information"
+      }
+     ],
+     "required": true
+    },
+    {
+     "id": "info4",
+     "type": "choice",
+     "label": "The campus at which classes will be conducted",
+     "options": [
+      {
+       "v": "yes",
+       "t": "Yes"
+      },
+      {
+       "v": "no",
+       "t": "No, require more information"
+      }
+     ],
+     "required": true
+    },
+    {
+     "id": "info5",
+     "type": "choice",
+     "label": "Whether or not your course includes a work placement",
+     "options": [
+      {
+       "v": "yes",
+       "t": "Yes"
+      },
+      {
+       "v": "no",
+       "t": "No, require more information"
+      }
+     ],
+     "required": true
+    },
+    {
+     "id": "info6",
+     "type": "choice",
+     "label": "Delivery method (i.e. class/workshop based, distance / online or a combination)",
+     "options": [
+      {
+       "v": "yes",
+       "t": "Yes"
+      },
+      {
+       "v": "no",
+       "t": "No, require more information"
+      }
+     ],
+     "required": true
+    },
+    {
+     "id": "info7",
+     "type": "choice",
+     "label": "How assessment will be conducted during your course",
+     "options": [
+      {
+       "v": "yes",
+       "t": "Yes"
+      },
+      {
+       "v": "no",
+       "t": "No, require more information"
+      }
+     ],
+     "required": true
+    },
+    {
+     "id": "info8",
+     "type": "choice",
+     "label": "Any materials or protective clothing you must supply and physical exertions required to complete practical tasks (lifting, handling)",
+     "options": [
+      {
+       "v": "yes",
+       "t": "Yes"
+      },
+      {
+       "v": "no",
+       "t": "No, require more information"
+      }
+     ],
+     "required": true
+    },
+    {
+     "id": "info9",
+     "type": "choice",
+     "label": "Materials, equipment and resources that you will be supplied with as part of your fees",
+     "options": [
+      {
+       "v": "yes",
+       "t": "Yes"
+      },
+      {
+       "v": "no",
+       "t": "No, require more information"
+      }
+     ],
+     "required": true
+    },
+    {
+     "id": "info10",
+     "type": "choice",
+     "label": "Any other organisation that will be involved in providing training or assessment in your course (If any)",
+     "options": [
+      {
+       "v": "yes",
+       "t": "Yes"
+      },
+      {
+       "v": "no",
+       "t": "No, require more information"
+      }
+     ],
+     "required": true
+    },
+    {
+     "id": "info11",
+     "type": "choice",
+     "label": "The requirement for you to undertake an assessment of your Language, Literacy, Numeracy and digital literacy (LLND) skills before commencement of the course to determine any support needs you may have during your study",
+     "options": [
+      {
+       "v": "yes",
+       "t": "Yes"
+      },
+      {
+       "v": "no",
+       "t": "No, require more information"
+      }
+     ],
+     "required": true
+    },
+    {
+     "type": "heading",
+     "label": "4.2 Services, Facilities, Complaints & Appeals"
+    },
+    {
+     "id": "svc1",
+     "type": "choice",
+     "label": "General student support services",
+     "options": [
+      {
+       "v": "yes",
+       "t": "Yes"
+      },
+      {
+       "v": "no",
+       "t": "No, require more information"
+      }
+     ],
+     "required": true
+    },
+    {
+     "id": "svc2",
+     "type": "choice",
+     "label": "Facilities and services available on campus (e.g. Library, computers, cafeteria, parking)",
+     "options": [
+      {
+       "v": "yes",
+       "t": "Yes"
+      },
+      {
+       "v": "no",
+       "t": "No, require more information"
+      }
+     ],
+     "required": true
+    },
+    {
+     "id": "svc3",
+     "type": "choice",
+     "label": "Complaints and appeals management processes",
+     "options": [
+      {
+       "v": "yes",
+       "t": "Yes"
+      },
+      {
+       "v": "no",
+       "t": "No, require more information"
+      }
+     ],
+     "required": true
+    },
+    {
+     "id": "svc4",
+     "type": "choice",
+     "label": "Student handbook",
+     "options": [
+      {
+       "v": "yes",
+       "t": "Yes"
+      },
+      {
+       "v": "no",
+       "t": "No, require more information"
+      }
+     ],
+     "required": true
+    },
+    {
+     "type": "heading",
+     "label": "4.3 Fee Information & Payment Schemes"
+    },
+    {
+     "id": "fee1",
+     "type": "choice",
+     "label": "The fees and other charges you will incur (Fee For Service – full fee, tuition fee, material fees, enrolment fees)",
+     "options": [
+      {
+       "v": "yes",
+       "t": "Yes"
+      },
+      {
+       "v": "no",
+       "t": "No, require more information"
+      }
+     ],
+     "required": true
+    },
+    {
+     "id": "fee2",
+     "type": "choice",
+     "label": "Payment schemes and plans that may assist in paying your fees",
+     "options": [
+      {
+       "v": "yes",
+       "t": "Yes"
+      },
+      {
+       "v": "no",
+       "t": "No, require more information"
+      }
+     ],
+     "required": true
+    },
+    {
+     "id": "fee3",
+     "type": "choice",
+     "label": "Fees and refund policy",
+     "options": [
+      {
+       "v": "yes",
+       "t": "Yes"
+      },
+      {
+       "v": "no",
+       "t": "No, require more information"
+      }
+     ],
+     "required": true
+    }
+   ]
+  },
+  {
+   "title": "Student Signature and Declaration",
+   "text": "I declare the information submitted on and with this form is complete and accurate in all respects. I acknowledge that the provision of incorrect information may result in the withdrawal by RTO of any place which may be offered. I agree to release and indemnify the Institute and its officers, employees, agents, partners and contractors from and against any liability, claim, action, demand, loss or expense (including legal costs) arising out of or in any way connected with the provision of incorrect information. I acknowledge that an LLND assessment will be undertaken to assess my suitability for the program in Stage 2 of the enrolment process and propose any support that may be needed to support my study.",
+   "questions": [
+    {
+     "id": "student_date",
+     "type": "date",
+     "label": "Date",
+     "required": true,
+     "field": true
+    },
+    {
+     "id": "signature",
+     "type": "signature",
+     "label": "Signature",
+     "required": true
+    }
+   ]
+  }
+ ],
+ "office": [
+  {
+   "title": "Section 5: Suitability Evaluation",
+   "questions": [
+    {
+     "type": "heading",
+     "label": "5.1 Marketing and Admissions PTR Checklist"
+    },
+    {
+     "id": "office1",
+     "type": "choice",
+     "label": "1. Confirm enrolment information provided to student outlined in Section 5.",
+     "options": [
+      {
+       "v": "yes",
+       "t": "Yes"
+      },
+      {
+       "v": "no",
+       "t": "No"
+      }
+     ]
+    },
+    {
+     "id": "office2",
+     "type": "choice",
+     "label": "2. Has the following documented information been provided to the student? Fees and refund policy, Complaint and appeal policy, Student handbook",
+     "options": [
+      {
+       "v": "yes",
+       "t": "Yes"
+      },
+      {
+       "v": "no",
+       "t": "No"
+      }
+     ]
+    },
+    {
+     "id": "office3",
+     "type": "choice",
+     "label": "3. Does this student have the digital capability to undertake this qualification?",
+     "options": [
+      {
+       "v": "yes",
+       "t": "Yes"
+      },
+      {
+       "v": "no",
+       "t": "No"
+      }
+     ]
+    },
+    {
+     "type": "heading",
+     "label": "5.2 Initiation"
+    },
+    {
+     "id": "office4",
+     "type": "choice",
+     "label": "5.2.1 Advise the student of the LLND assessment date and time.",
+     "options": [
+      {
+       "v": "yes",
+       "t": "Yes"
+      },
+      {
+       "v": "no",
+       "t": "No"
+      }
+     ]
+    },
+    {
+     "id": "office5",
+     "type": "choice",
+     "label": "5.2.2 Provide additional information to student on LLND assessment process.",
+     "options": [
+      {
+       "v": "yes",
+       "t": "Yes"
+      },
+      {
+       "v": "no",
+       "t": "No"
+      }
+     ]
+    },
+    {
+     "id": "office_name",
+     "type": "text",
+     "label": "Name"
+    },
+    {
+     "id": "office_sig",
+     "type": "text",
+     "label": "Signature (typed)"
+    },
+    {
+     "id": "office_date",
+     "type": "date",
+     "label": "Date"
+    },
+    {
+     "id": "interview_type",
+     "type": "text",
+     "label": "If conducted by video or phone call: Type"
+    },
+    {
+     "id": "interview_time",
+     "type": "text",
+     "label": "Time start and end"
+    }
+   ]
+  },
+  {
+   "title": "Section 7: LLND Suitability",
+   "questions": [
+    {
+     "id": "acsf",
+     "type": "choice",
+     "label": "Student’s ACSF levels are sufficient to enrol into the course.",
+     "help": "If no: discuss the outcome with PEO (Principal Executive Officer)",
+     "options": [
+      {
+       "v": "yes",
+       "t": "Yes"
+      },
+      {
+       "v": "no",
+       "t": "No"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Section 8: Suitability Evaluation",
+   "text": "Taking into account the considerations made at section 5 to 7, is enrolment in the proposed training program suitable for the student?",
+   "questions": [
+    {
+     "id": "reason_yes",
+     "type": "textarea",
+     "label": "Yes: document reasons"
+    },
+    {
+     "id": "reason_support",
+     "type": "textarea",
+     "label": "Yes, with support/adjustments: document reasons and identified support/adjustments"
+    },
+    {
+     "id": "reason_no",
+     "type": "textarea",
+     "label": "No: document reasons"
+    },
+    {
+     "id": "alt_offered",
+     "type": "text",
+     "label": "Alternative enrolment offered? (Yes/No)"
+    },
+    {
+     "id": "reason_alt",
+     "type": "textarea",
+     "label": "Alternative enrolment: document reasons"
+    }
+   ]
+  },
+  {
+   "title": "Evaluator Details",
+   "questions": [
+    {
+     "id": "evaluator_name",
+     "type": "text",
+     "label": "Name"
+    },
+    {
+     "id": "evaluator_sig",
+     "type": "text",
+     "label": "Signature (typed)"
+    },
+    {
+     "id": "evaluator_date",
+     "type": "date",
+     "label": "Date"
+    },
+    {
+     "id": "evaluator_comments",
+     "type": "textarea",
+     "label": "Comments"
+    },
+    {
+     "id": "ack_date",
+     "type": "date",
+     "label": "Student acknowledgement date (final page)",
+     "help": "Leave empty to use the student's declaration date."
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,7 @@
+# Local secrets for `npm run dev` (never commit)
+# GRAPH_TENANT_ID=
+# GRAPH_CLIENT_ID=
+# GRAPH_CLIENT_SECRET=
+# GRAPH_MAIL_FROM=
+# NOTIFY_EMAILS=
+# TEAMS_WEBHOOK_URL=

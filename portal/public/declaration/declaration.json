@@ -8,5 +8,11 @@
     "I will submit all assessments by their due dates.",
     "If I need an extension for an assessment, I must apply for it before the due date. A fee of $350 per unit applies to every approved assessment extension."
   ],
-  "acknowledgement": "I have read and understood the attendance requirements and the assessment extension fee of $350 per unit, and I agree to these conditions."
+  "acknowledgement": "I have read and understood the attendance requirements and the assessment extension fee of $350 per unit, and I agree to these conditions.",
+  "documentName": "Student Attendance and Assessment Extension Declaration",
+  "version": "V 1.0",
+  "cricos": "03984H",
+  "rtoCode": "45808",
+  "rtoName": "Stanford Institute of Australia",
+  "banner": "Information and Declaration for Course Students"
 }

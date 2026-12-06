@@ -3,7 +3,7 @@ import { $, $$, esc, api, toast, today, signaturePad, sigHtml, fileToDataUrl, vi
 
 const app = $('#app');
 const KEY = 'orientation-v1';
-let config, forms, declaration;
+let config, forms, declaration, ptrForm;
 let state = load();
 const memFiles = {}; // uploads stay in memory (too big for localStorage)
 
@@ -29,6 +29,7 @@ async function init() {
       fetch('/llnd/forms.json').then((r) => r.json()),
       fetch('/declaration/declaration.json').then((r) => r.json()),
     ]);
+    ptrForm = await fetch('/ptr/form.json').then((r) => r.json()).catch(() => null);
   } catch (e) {
     app.innerHTML = `<div class="card"><h2>Portal not ready</h2><p class="muted">${esc(e.message)}</p></div>`;
     return;
@@ -38,6 +39,13 @@ async function init() {
   if (config.logoUrl) $('#logo').outerHTML = `<img src="${esc(config.logoUrl)}" alt="">`;
   else $('#logo').textContent = (config.orgName || 'O')[0];
   bindChoiceStyles(app);
+  // stepper: jump back to any step already reached
+  app.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-go]');
+    if (!b) return;
+    e.preventDefault();
+    go(b.dataset.go);
+  });
   app.addEventListener('input', (e) => { if (state.step === 'llnd' && e.target.tagName === 'TEXTAREA') onAnswer(e.target); });
   app.addEventListener('change', (e) => {
     if (state.step === 'llnd' && e.target.tagName !== 'TEXTAREA') onAnswer(e.target);
@@ -53,6 +61,7 @@ function route() {
   window.scrollTo(0, 0);
   if (!state.studentId) return state.step === 'details' ? renderDetails() : renderWelcome();
   const s = state.step || 'ptr';
+  if (s === 'details') return renderDetails();
   if (s === 'ptr') return renderPtr();
   if (s === 'llnd') return renderLlnd();
   if (s === 'declaration') return renderDeclaration();
@@ -60,17 +69,35 @@ function route() {
   if (s === 'done') return renderDone();
   return renderWelcome();
 }
-function go(step) { state.step = step; save(); route(); }
+function go(step) {
+  state.step = step;
+  const list = steps();
+  const i = step === 'done' ? list.length : list.indexOf(step);
+  state.reached = Math.max(state.reached || 0, i);
+  save(); route();
+}
 function next() {
   const list = steps();
   const i = list.indexOf(state.step);
   go(list[i + 1] || 'done');
 }
+function prev() {
+  const list = steps();
+  const i = list.indexOf(state.step);
+  if (i > 0) go(list[i - 1]);
+}
+const backBtn = (id = 'back') => `<button type="button" class="btn secondary" id="${id}">&larr; Back</button>`;
+function bindBack(id = 'back') { const b = document.getElementById(id); if (b) b.onclick = prev; }
 
 function stepper(current) {
   const list = steps();
   const ci = current === 'done' ? list.length : list.indexOf(current);
-  return `<div class="stepper">${list.map((s, i) => `<div class="s ${i < ci ? 'done' : i === ci ? 'current' : ''}"><div class="dot">${i < ci ? '&#10003;' : i + 1}</div>${STEP_META[s].title}</div>`).join('')}</div>`;
+  const reached = Math.max(state.reached || 0, ci);
+  return `<div class="stepper">${list.map((s, i) => {
+    const can = state.studentId && i <= reached && i !== ci;
+    const done = i < reached || (i < ci);
+    return `<${can ? `a href="#" data-go="${s}" title="Go to ${STEP_META[s].title}"` : 'div'} class="s ${i === ci ? 'current' : done ? 'done' : ''} ${can ? 'link' : ''}"><div class="dot">${done && i !== ci ? '&#10003;' : i + 1}</div>${STEP_META[s].title}</${can ? 'a' : 'div'}>`;
+  }).join('')}</div>`;
 }
 
 // ------------------------------------------------------------------ welcome + details
@@ -78,6 +105,7 @@ function renderWelcome() {
   const list = steps().slice(1);
   app.innerHTML = `
     <section class="hero">
+      <div class="hero-logo"><img src="/assets/img/logo.png" alt="${esc(config.orgName)}"></div>
       <h1>Welcome to your orientation</h1>
       <p>${esc(config.welcome)}</p>
       <div class="steps-list">
@@ -108,6 +136,7 @@ function renderDetails() {
         <label class="field"><span>Student ID <span class="muted small">(if you have one)</span></span><input type="text" name="student_number" value="${esc(d.student_number)}"></label>
         <label class="field"><span>USI <span class="muted small">(Unique Student Identifier, if known)</span></span><input type="text" name="usi" value="${esc(d.usi)}"></label>
         <label class="field"><span>Nationality</span><input type="text" name="nationality" value="${esc(d.nationality)}"></label>
+        <label class="field"><span>Orientation date<b class="req">*</b></span><input type="date" name="orientation_date" required value="${esc(d.orientation_date)}"></label>
       </div>
       <label class="field"><span>Course code and Name<b class="req">*</b></span>
         <select name="course_code" required><option value="">Select your course</option>
@@ -115,7 +144,8 @@ function renderDetails() {
         </select></label>
       <div class="row-actions"><button type="button" class="btn secondary" id="back">Back</button><button class="btn" id="go">Continue</button></div>
     </form>`;
-  $('#back').onclick = () => { state.step = null; save(); route(); };
+  $('#back').onclick = () => { if (state.studentId) return; state.step = null; save(); route(); };
+  if (state.studentId) $('#back').style.visibility = 'hidden';
   $('#f').onsubmit = async (e) => {
     e.preventDefault();
     const f = e.target;
@@ -127,15 +157,87 @@ function renderDetails() {
     data.course_name = c?.name || '';
     $('#go').disabled = true;
     try {
+      if (state.studentId) {
+        await api(`public/students/${state.studentId}`, { method: 'PUT', body: data });
+        if (state.course !== data.course_code) delete state.llnd;
+        Object.assign(state, { details: data, course: data.course_code });
+        return next();
+      }
       const { id } = await api('public/students', { method: 'POST', body: data });
-      state = { studentId: id, details: data, course: data.course_code, step: steps()[1] };
-      save(); route();
+      state = { studentId: id, details: data, course: data.course_code, step: 'details', reached: 0 };
+      next();
+    } catch (err) { toast(err.message, true); $('#go').disabled = false; }
+  };
+}
+
+// ------------------------------------------------------------------ PTR (the institute's Pre-Training Review Form, page by page)
+function renderPtr() {
+  const p = config.ptr || {};
+  if ((p.mode === 'link' && p.url) || !ptrForm) return renderPtrLegacy();
+  const d = state.details || {};
+  const c = course() || {};
+  state.ptr = state.ptr || { page: 0, answers: {} };
+  const P = state.ptr;
+  const A = P.answers;
+  const pre = { full_name: `${d.first_name || ''} ${d.last_name || ''}`.trim(), dob: d.dob, email: d.email, phone: d.phone, course_code: c.code, course_title: c.name };
+  for (const [k, v] of Object.entries(pre)) if (A[k] == null && v) A[k] = v;
+  const pages = ptrForm.pages;
+  const page = pages[P.page];
+  const pageSteps = `<div class="stepper" style="margin-bottom:14px">${pages.map((pg, i) => `<div class="s ${i < P.page ? 'done' : i === P.page ? 'current' : ''}"><div class="dot">${i < P.page ? '&#10003;' : i + 1}</div>${esc(pg.title.replace(/^Section \d+: /, ''))}</div>`).join('')}</div>`;
+  const qHtml = (q) => {
+    const v = A[q.id];
+    const req = q.required ? '<b class="req">*</b>' : '';
+    if (q.type === 'heading') return `<h3 style="margin:18px 0 8px">${esc(q.label)}</h3>`;
+    if (q.type === 'signature') return `<div class="field" data-pq="${q.id}"><span class="field-label">${esc(q.label)}${req}</span>${sigHtml('sig')}${state.ptrSigned ? '<p class="muted small">Please sign again if you changed anything.</p>' : ''}</div>`;
+    if (q.type === 'choice') {
+      const compact = q.options.length <= 2 || /^(info|svc|fee)/.test(q.id);
+      return `<div class="q ${compact ? 'q-compact' : ''}" data-pq="${q.id}"><div class="q-head"><div>${esc(q.label)}${req}</div>${q.help ? `<div class="muted small">${esc(q.help)}</div>` : ''}</div>
+        <div class="q-body opts">${q.options.map((o) => `<label class="choice ${v === o.v ? 'selected' : ''}"><input type="radio" name="p_${q.id}" data-p="${q.id}" value="${o.v}" ${v === o.v ? 'checked' : ''}><span>${esc(o.t)}</span></label>`).join('')}</div></div>`;
+    }
+    let input;
+    if (q.type === 'select') input = `<select data-p="${q.id}"><option value="">Select</option>${q.options.map((o) => `<option ${v === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
+    else input = `<input type="${q.type === 'date' ? 'date' : q.type === 'email' ? 'email' : 'text'}" data-p="${q.id}" value="${esc(v || '')}">`;
+    return `<label class="field" data-pq="${q.id}"><span>${esc(q.label)}${req}</span>${input}</label>`;
+  };
+  const grid = page.questions.every((q) => q.field || q.type === 'signature');
+  app.innerHTML = `${stepper('ptr')}${pageSteps}<form id="f" novalidate>
+    ${P.page === 0 ? `<div class="card"><h2>${esc(ptrForm.title)}</h2>${ptrForm.intro.map((t) => `<p class="muted">${esc(t)}</p>`).join('')}</div>` : ''}
+    <div class="section-banner">${esc(page.title)}</div>
+    <div class="card">${page.text ? `<p>${esc(page.text)}</p>` : ''}
+      ${grid ? `<div class="grid g2">${page.questions.filter((q) => q.type !== 'signature').map(qHtml).join('')}</div>${page.questions.filter((q) => q.type === 'signature').map(qHtml).join('')}` : page.questions.map(qHtml).join('')}
+    </div>
+    <div class="card"><div class="row-actions" style="margin:0">${backBtn('pback')}<span class="space"></span><span class="muted small" style="align-self:center">Page ${P.page + 1} of ${pages.length}</span>
+      <button class="btn" id="go">${P.page === pages.length - 1 ? 'Submit PTR' : 'Next'}</button></div></div></form>`;
+  let pad = null;
+  if ($('#sig')) { pad = signaturePad($('#sig')); $('[data-clear-sig]').onclick = () => pad.clear(); }
+  $$('[data-p]').forEach((el) => el.addEventListener(el.tagName === 'SELECT' || el.type === 'radio' || el.type === 'date' ? 'change' : 'input', () => {
+    A[el.dataset.p] = el.value; save();
+    $(`[data-pq="${el.dataset.p}"]`)?.classList.remove('invalid');
+  }));
+  $('#pback').onclick = () => { if (P.page > 0) { P.page--; save(); renderPtr(); window.scrollTo(0, 0); } else prev(); };
+  $('#f').onsubmit = async (e) => {
+    e.preventDefault();
+    let first = null;
+    for (const q of page.questions) {
+      if (!q.required || q.type === 'heading') continue;
+      const ok = q.type === 'signature' ? !pad.isEmpty() : !!String(A[q.id] || '').trim() && (q.type !== 'email' || /^\S+@\S+\.\S+$/.test(A[q.id]));
+      const el = $(`[data-pq="${q.id}"]`);
+      el?.classList.toggle('invalid', !ok);
+      if (!ok && !first) first = el;
+    }
+    if (first) { first.scrollIntoView({ behavior: 'smooth', block: 'center' }); return toast('Please complete the highlighted questions', true); }
+    if (P.page < pages.length - 1) { P.page++; save(); renderPtr(); window.scrollTo(0, 0); return; }
+    $('#go').disabled = true;
+    try {
+      const r = await api(`public/students/${state.studentId}/ptr`, { method: 'POST', body: { answers: A, signature: pad.toDataURL() } });
+      state.ptrSigned = true; P.page = 0; save();
+      ptrDone(r);
     } catch (err) { toast(err.message, true); $('#go').disabled = false; }
   };
 }
 
 // ------------------------------------------------------------------ PTR
-function renderPtr() {
+function renderPtrLegacy() {
   const p = config.ptr || {};
   const fields = p.fields || [];
   const isLink = p.mode === 'link' && p.url;
@@ -149,8 +251,9 @@ function renderPtr() {
         ${p.embed ? `<iframe src="${esc(p.url)}" style="width:100%;height:900px;border:1px solid var(--line);border-radius:10px"></iframe>` : ''}
         <label class="choice"><input type="checkbox" name="__done" required> <span>I have completed and submitted the PTR form.</span></label>`
       : fields.map(fieldHtml).join('')}
-      <div class="row-actions"><button class="btn" id="go">Submit PTR</button></div>
+      <div class="row-actions">${backBtn()}<button class="btn" id="go">Submit PTR</button></div>
     </form>`;
+  bindBack();
   $('#f').onsubmit = async (e) => {
     e.preventDefault();
     const answers = {};
@@ -171,7 +274,13 @@ function renderPtr() {
     if (!ok) return toast('Please answer all required questions', true);
     $('#go').disabled = true;
     try {
-      const r = await api(`public/students/${state.studentId}/ptr`, { method: 'POST', body: { answers } });
+      const r = await api(`public/students/${state.studentId}/ptr`, { method: 'POST', body: { answers, mode: 'link' } });
+      ptrDone(r);
+    } catch (err) { toast(err.message, true); $('#go').disabled = false; }
+  };
+}
+
+function ptrDone(r) {
       if (r.handover?.showOnStudentScreen && r.handover.message) {
         app.innerHTML = `${stepper('ptr')}<div class="card"><h2>PTR submitted</h2>
           <p>Staff: open the LMS handover chat with the message ready to send.</p>
@@ -180,8 +289,6 @@ function renderPtr() {
         $('#ho').onclick = () => openHandover(r.handover);
         $('#nx').onclick = next;
       } else { toast('PTR submitted'); next(); }
-    } catch (err) { toast(err.message, true); $('#go').disabled = false; }
-  };
 }
 
 function fieldHtml(f) {
@@ -234,7 +341,7 @@ function renderLlnd() {
     $('#skip').onclick = next;
     return;
   }
-  state.llnd = state.llnd || { page: 0, answers: {}, date: today() };
+  state.llnd = state.llnd || { page: 0, answers: {}, date: '' };
   const L = state.llnd;
   const page = LLND_PAGES[L.page];
   const pageSteps = `<div class="stepper" style="margin-bottom:14px">${LLND_PAGES.map((p, i) => `<div class="s ${i < L.page ? 'done' : i === L.page ? 'current' : ''}"><div class="dot">${i < L.page ? '&#10003;' : i + 1}</div>${p.title}</div>`).join('')}</div>`;
@@ -246,7 +353,7 @@ function renderLlnd() {
         <h2>${esc(f.title)} – LLND</h2>
         <div class="grid g2">
           <div class="field"><span class="field-label">Applicant Name</span><input type="text" value="${esc(`${d.first_name} ${d.last_name}`)}" disabled></div>
-          <div class="field"><span class="field-label">Date</span><input type="text" value="${esc(fmtDate(L.date))}" disabled></div>
+          <div class="field" data-qwrap="__date"><span class="field-label">Date<b class="req">*</b></span><input type="date" id="ldate" value="${esc(L.date || '')}"></div>
         </div>
         <div class="field"><span class="field-label">Course code and Name</span><input type="text" value="${esc(f.title)}" disabled></div>
         <div class="q-instr">${renderLines(f.intro)}</div>
@@ -260,7 +367,7 @@ function renderLlnd() {
         <label class="choice" id="acc-wrap"><input type="checkbox" id="acc" ${L.accepted ? 'checked' : ''}><span>I accept the declaration above.</span></label>
         <div class="grid g2" style="margin-top:12px">
           <div class="field"><span class="field-label">Student Full Name</span><input type="text" value="${esc(`${state.details.first_name} ${state.details.last_name}`)}" disabled></div>
-          <div class="field"><span class="field-label">Date</span><input type="text" value="${esc(fmtDate(L.date))}" disabled></div>
+          <div class="field" data-qwrap="__date"><span class="field-label">Date<b class="req">*</b></span><input type="date" id="ldate" value="${esc(L.date || '')}"></div>
         </div>
         <div class="field"><span class="field-label">Signature<b class="req">*</b></span>${sigHtml('sig')}</div>
       </div>`;
@@ -289,7 +396,7 @@ function renderLlnd() {
   }
   app.innerHTML = `${stepper('llnd')}${pageSteps}<form id="f" novalidate>${inner}
     <div class="card"><div class="row-actions" style="margin:0">
-      ${L.page > 0 ? '<button type="button" class="btn secondary" id="prev">Back</button>' : ''}
+      <button type="button" class="btn secondary" id="prev">&larr; Back</button>
       <span class="space"></span><span class="muted small" style="align-self:center">Page ${L.page + 1} of ${LLND_PAGES.length}</span>
       <button class="btn" id="go">${L.page === LLND_PAGES.length - 1 ? 'Submit LLND' : 'Next'}</button></div></div></form>`;
 
@@ -299,9 +406,11 @@ function renderLlnd() {
     $('[data-clear-sig]').onclick = () => pad.clear();
   }
   $$('textarea[data-words]').forEach(updateWordCount);
-  $('#prev')?.addEventListener('click', () => { L.page--; save(); renderLlnd(); window.scrollTo(0, 0); });
+  $('#prev').addEventListener('click', () => { if (L.page === 0) return prev(); L.page--; save(); renderLlnd(); window.scrollTo(0, 0); });
+  $('#ldate')?.addEventListener('change', (e) => { L.date = e.target.value; save(); e.target.closest('.field').classList.remove('invalid'); });
   $('#f').onsubmit = async (e) => {
     e.preventDefault();
+    if ($('#ldate') && !L.date) { $('#ldate').closest('.field').classList.add('invalid'); $('#ldate').focus(); return toast('Please enter the date', true); }
     if (page.key === 'declaration') {
       if (!$('#acc').checked) { $('#acc-wrap').classList.add('invalid'); return toast('Please accept the declaration', true); }
       if (pad.isEmpty()) return toast('Please sign in the signature box', true);
@@ -399,11 +508,12 @@ function validatePage(f, page) {
 async function submitLlnd(f, signature) {
   const L = state.llnd;
   const btn = $('#go');
+  L.code = f.code;
   btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Submitting…';
   const uploads = Object.entries(memFiles).flatMap(([questionId, list]) => list.map((x) => ({ questionId, name: x.name, type: x.type, dataUrl: x.dataUrl })));
   try {
     await api(`public/students/${state.studentId}/llnd`, { method: 'POST', body: { code: f.code, answers: L.answers, date: L.date, signature, uploads } });
-    state.llndDone = true; delete state.llnd; save();
+    state.llndDone = true; L.page = 0; save();
     toast('LLND submitted. Thank you!');
     next();
   } catch (e) {
@@ -422,20 +532,23 @@ function renderDeclaration() {
       <label class="choice" id="acc-wrap"><input type="checkbox" id="acc"><span><b>${esc(d.acknowledgement)}</b></span></label>
       <div class="grid g2" style="margin-top:12px">
         <div class="field"><span class="field-label">Student Full Name</span><input type="text" value="${esc(`${state.details.first_name} ${state.details.last_name}`)}" disabled></div>
-        <div class="field"><span class="field-label">Date</span><input type="text" value="${esc(fmtDate(today()))}" disabled></div>
+        <div class="field" id="ddate-wrap"><span class="field-label">Date<b class="req">*</b></span><input type="date" id="ddate" value="${esc(state.declDate || '')}"></div>
       </div>
       <div class="field"><span class="field-label">Signature<b class="req">*</b></span>${sigHtml('sig')}</div>
-      <div class="row-actions"><button class="btn" id="go">Sign and continue</button></div>
+      <div class="row-actions">${backBtn()}<button class="btn" id="go">Sign and continue</button></div>
     </form>`;
+  bindBack();
+  $('#ddate').onchange = (e) => { state.declDate = e.target.value; save(); $('#ddate-wrap').classList.remove('invalid'); };
   const pad = signaturePad($('#sig'));
   $('[data-clear-sig]').onclick = () => pad.clear();
   $('#f').onsubmit = async (e) => {
     e.preventDefault();
     if (!$('#acc').checked) { $('#acc-wrap').classList.add('invalid'); return toast('Please tick the acknowledgement', true); }
+    if (!state.declDate) { $('#ddate-wrap').classList.add('invalid'); return toast('Please enter the date', true); }
     if (pad.isEmpty()) return toast('Please sign in the signature box', true);
     $('#go').disabled = true;
     try {
-      await api(`public/students/${state.studentId}/declaration`, { method: 'POST', body: { accepted: true, signature: pad.toDataURL() } });
+      await api(`public/students/${state.studentId}/declaration`, { method: 'POST', body: { accepted: true, date: state.declDate, signature: pad.toDataURL() } });
       toast('Declaration signed'); next();
     } catch (err) { toast(err.message, true); $('#go').disabled = false; }
   };
@@ -456,7 +569,8 @@ function renderVideos() {
       return `<div class="card"><h3>${i + 1}. ${esc(v.title)}</h3>${v.description ? `<p class="muted">${esc(v.description)}</p>` : ''}${player}
         <label class="choice ${state.videos[i] ? 'selected' : ''}"><input type="checkbox" data-watch="${i}" ${state.videos[i] ? 'checked' : ''} ${!v.url ? '' : ''}><span>I have watched this video</span></label></div>`;
     }).join('')}
-    <div class="card"><div class="row-actions" style="margin:0"><button class="btn" id="go">Finish orientation</button></div></div>`;
+    <div class="card"><div class="row-actions" style="margin:0">${backBtn()}<span class="space"></span><button class="btn" id="go">Finish orientation</button></div></div>`;
+  bindBack();
   $$('video[data-v]').forEach((el) => el.addEventListener('ended', () => { const cb = $(`[data-watch="${el.dataset.v}"]`); cb.checked = true; cb.dispatchEvent(new Event('change', { bubbles: true })); }));
   $('#go').onclick = async () => {
     const missing = vids.filter((v, i) => v.url && !state.videos[i]);
@@ -472,9 +586,10 @@ function renderDone() {
       <div style="font-size:48px;color:var(--ok)">&#10003;</div>
       <h2>Orientation complete</h2>
       <p class="muted">Thank you, ${esc(state.details?.first_name || '')}. Your forms have been sent to our team. A staff member will contact you about your timetable and next steps.</p>
-      <div class="row-actions" style="justify-content:center"><button class="btn secondary" id="new">Start a new orientation on this device</button></div>
+      <div class="row-actions" style="justify-content:center"><button class="btn secondary" id="rev">&larr; Go back and review</button><button class="btn secondary" id="new">Start a new orientation on this device</button></div>
     </div>`;
   $('#new').onclick = () => { reset(); route(); };
+  $('#rev').onclick = () => go(steps().at(-1));
 }
 
 init();

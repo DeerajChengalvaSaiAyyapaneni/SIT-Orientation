@@ -1,10 +1,17 @@
 // Staff dashboard: students, documents, LLND marking, LMS handover, timetables, payment plans, key dates, reports, settings.
 import { $, $$, esc, api, toast, today, fmtDate, fmtDateTime, money, renderLines, openHandover, teamsHandoverLink } from './common.js';
+import { fillPdf } from './pdf-fill.js';
 
 const app = $('#app');
-let settings = null, forms = null, integrations = null;
+let settings = null, forms = null, integrations = null, me = null;
+const isMaster = () => me?.role === 'master';
 
 async function boot() {
+  const auth = await fetch('/api/auth/me').then((r) => r.json()).catch(() => ({}));
+  if (!auth.user) return loginView(auth.setup);
+  me = auth.user;
+  $('#me').innerHTML = `<span class="me-chip" title="${esc(me.email)}">${esc(me.name)} <span class="badge ${isMaster() ? 'ok' : ''}">${isMaster() ? 'Master admin' : 'Staff'}</span></span><a href="#" id="logout">Log out</a>`;
+  $('#logout').onclick = async (e) => { e.preventDefault(); await api('auth/logout', { method: 'POST' }); location.href = '/staff.html'; };
   try {
     [settings, forms, integrations] = await Promise.all([api('staff/settings'), fetch('/llnd/forms.json').then((r) => r.json()), api('staff/integrations')]);
   } catch (e) {
@@ -15,6 +22,32 @@ async function boot() {
   window.addEventListener('hashchange', route);
   route();
 }
+// ------------------------------------------------------------------ login / first-run setup
+function loginView(setup) {
+  document.body.classList.add('login-page');
+  $('#nav').style.display = 'none';
+  app.innerHTML = `<div class="login-card card">
+    <img src="/assets/img/logo.png" alt="Stanford Institute of Technology" class="login-logo">
+    <h2>${setup ? 'Create the master admin account' : 'Staff sign in'}</h2>
+    <p class="muted small">${setup ? 'This is the first sign in. The master admin can add staff logins, change settings and add API keys.' : 'Orientation portal staff area'}</p>
+    <form id="lf" novalidate>
+      ${setup ? '<label class="field"><span>Your name</span><input type="text" name="name" autocomplete="name" required></label>' : ''}
+      <label class="field"><span>Email</span><input type="email" name="email" autocomplete="username" required></label>
+      <label class="field"><span>Password</span><input type="password" name="password" autocomplete="${setup ? 'new-password' : 'current-password'}" required></label>
+      ${setup ? '<label class="field"><span>Confirm password</span><input type="password" name="confirm" autocomplete="new-password" required></label><p class="muted small">At least 10 characters, with letters and numbers.</p>' : ''}
+      <button class="btn lg" style="width:100%" id="lgo">${setup ? 'Create account and sign in' : 'Sign in'}</button>
+    </form>
+    ${setup ? '' : '<p class="muted small" style="margin-top:14px">Forgot your password? Ask the master admin to reset it.</p>'}</div>`;
+  $('#lf').onsubmit = async (e) => {
+    e.preventDefault();
+    const b = Object.fromEntries(new FormData(e.target));
+    if (setup && b.password !== b.confirm) return toast('The passwords do not match', true);
+    $('#lgo').disabled = true;
+    try { await api(setup ? 'auth/setup' : 'auth/login', { method: 'POST', body: b }); location.reload(); }
+    catch (err) { toast(err.message, true); $('#lgo').disabled = false; }
+  };
+}
+
 function applyBrand() {
   $('#org').textContent = settings.orgName;
   if (settings.logoUrl) $('#logo').outerHTML = `<img id="logo" src="${esc(settings.logoUrl)}" alt="">`;
@@ -27,10 +60,10 @@ function route() {
   const qs = new URLSearchParams(query);
   $$('#nav a[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === (parts[0] === 'student' || parts[0] === 'submission' ? 'students' : parts[0] || '')));
   window.scrollTo(0, 0);
-  const views = { '': dashboard, students: studentsView, student: studentView, submission: submissionView, timetables: timetablesView, dates: datesView, reports: reportsView, settings: settingsView, print: printDocView, 'print-timetable': printTimetableView, 'print-plan': printPlanView };
+  const views = { '': dashboard, students: studentsView, student: studentView, submission: submissionView, timetables: timetablesView, dates: datesView, reports: reportsView, settings: settingsView, 'print-timetable': printTimetableView, 'print-plan': printPlanView };
   const fn = views[parts[0] || ''] || dashboard;
   app.innerHTML = '<div class="empty"><span class="spinner dark"></span></div>';
-  Promise.resolve(fn(parts.slice(1), qs)).catch((e) => { app.innerHTML = `<div class="card"><h2>Something went wrong</h2><p class="muted">${esc(e.message)}</p></div>`; });
+  Promise.resolve(fn(parts.slice(1), qs)).catch((e) => { if (e.message === 'login-required') return loginView(false); app.innerHTML = `<div class="card"><h2>Something went wrong</h2><p class="muted">${esc(e.message)}</p></div>`; });
 }
 
 const progressBadges = (p = {}) => {
@@ -61,7 +94,26 @@ async function downloadFile(url, fallbackRoute) {
   a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
+// PDF = the original document (pre-rendered page for page) with the answers written on it, built in the browser.
+const hasDoc = (x) => { if (x.kind !== 'ptr') return true; const d = typeof x.data === 'string' ? JSON.parse(x.data || '{}') : x.data || {}; return !!d.answers?.full_name; };
+let pdfFont = null;
+const bytesOf = (dataUrl) => { if (!dataUrl?.startsWith('data:')) return null; const b = atob(dataUrl.split(',')[1]); const u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; };
+async function downloadPdf(id) {
+  toast('Preparing PDF…');
+  try {
+    const fd = await api(`staff/submissions/${id}/fill`);
+    const get = async (u, how) => { const r = await fetch(u); if (!r.ok) throw new Error(`Missing ${u}`); return r[how](); };
+    const [template, map, font] = await Promise.all([get(`${fd.pdf}.pdf`, 'arrayBuffer'), get(`${fd.pdf}.json`, 'json'), pdfFont || get('/assets/fonts/Carlito-Regular.ttf', 'arrayBuffer')]);
+    pdfFont = font;
+    const out = await fillPdf({ template, map, fontBytes: new Uint8Array(font), values: { ...fd, signaturePng: bytesOf(fd.signature) } });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([out], { type: 'application/pdf' })); a.download = `${fd.filename}.pdf`;
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  } catch (e) { toast(e.message || 'Could not build the PDF', true); }
+}
 document.addEventListener('click', (e) => {
+  const p = e.target.closest('[data-pdf]');
+  if (p) { e.preventDefault(); downloadPdf(p.dataset.pdf); return; }
   const b = e.target.closest('[data-dl]');
   if (!b) return;
   e.preventDefault();
@@ -199,10 +251,10 @@ function tabDocuments(el, s) {
   el.innerHTML = `<div class="card" style="padding:0">${s.submissions.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Document</th><th>Submitted</th><th>Sent to team</th><th></th></tr></thead><tbody>
     ${s.submissions.map((x) => `<tr><td><a href="#/submission/${x.id}"><b>${esc(kindLabel(x))}</b></a>${x.kind === 'llnd' ? ` <span class="badge ${x.status === 'marked' ? 'ok' : 'warn'}">${x.status === 'marked' ? 'Marked' : 'To mark'}</span>` : ''}${x.file_url ? `<div class="small"><a href="${esc(x.file_url)}" target="_blank">Open in Word (SharePoint)</a></div>` : ''}</td>
       <td>${fmtDateTime(x.created_at)}</td><td>${deliveryBadges(x.notify)}</td>
-      <td style="white-space:nowrap">${x.kind !== 'ptr' ? `<button class="btn small" data-dl="/api/staff/submissions/${x.id}/pdf" data-fallback="#/print/${x.id}">PDF</button> <button class="btn small secondary" data-dl="/api/staff/submissions/${x.id}/docx">Word</button>` : ''}
+      <td style="white-space:nowrap">${hasDoc(x) ? `<button class="btn small" data-pdf="${x.id}">PDF</button> <button class="btn small secondary" data-dl="/api/staff/submissions/${x.id}/docx">Word</button>` : ''}
       <a class="btn small secondary" href="#/submission/${x.id}">${x.kind === 'llnd' ? 'View & mark' : 'View'}</a> <button class="btn small ghost" data-resend="${x.id}">Resend</button></td></tr>`).join('')}
   </tbody></table></div>` : '<div class="empty">No forms submitted yet.</div>'}</div>
-  <p class="muted small">PDF and Word downloads are generated from the original LLND document with the student's answers filled in. "Resend" sends the latest copy to the team again.</p>`;
+  <p class="muted small">PDF and Word downloads are generated from the original documents (PTR, LLND, declaration) with the student's answers filled in. "Resend" sends the latest copy to the team again.</p>`;
   $$('[data-resend]').forEach((b) => b.onclick = async () => { b.disabled = true; const r = await api(`staff/submissions/${b.dataset.resend}/resend`, { method: 'POST' }); toast(r.note || `Email: ${r.email || 'not set up'} · Teams: ${r.teams || 'not set up'}`); route(); });
 }
 
@@ -337,14 +389,10 @@ async function submissionView([id]) {
   const sub = await api(`staff/submissions/${id}`);
   const st = sub.student;
   const head = `<div class="card-head"><div><a href="#/student/${st.id}?tab=documents" class="small">&larr; ${esc(st.first_name)} ${esc(st.last_name)}</a><h1 style="margin:4px 0 0">${esc(kindLabel(sub))}</h1><div class="muted">Submitted ${fmtDateTime(sub.created_at)}</div></div>
-    <div class="inline">${sub.kind !== 'ptr' ? `<button class="btn" data-dl="/api/staff/submissions/${id}/pdf" data-fallback="#/print/${id}">Download PDF</button><button class="btn secondary" data-dl="/api/staff/submissions/${id}/docx">Download Word</button>` : ''}${sub.file_url ? `<a class="btn ghost" target="_blank" href="${esc(sub.file_url)}">Open in SharePoint</a>` : ''}</div></div>
+    <div class="inline">${hasDoc(sub) ? `<button class="btn" data-pdf="${id}">Download PDF</button><button class="btn secondary" data-dl="/api/staff/submissions/${id}/docx">Download Word</button>` : ''}${sub.file_url ? `<a class="btn ghost" target="_blank" href="${esc(sub.file_url)}">Open in SharePoint</a>` : ''}</div></div>
     <div class="card flat small"><b>Sent to team:</b> ${deliveryBadges(sub.notify)} ${Object.entries(sub.notify).filter(([k, v]) => String(v).startsWith('failed')).map(([k, v]) => `<div class="err-msg">${esc(k)}: ${esc(v)}</div>`).join('')}</div>`;
 
-  if (sub.kind === 'ptr') {
-    const a = sub.data.answers || {};
-    app.innerHTML = `${head}<div class="card"><table class="table"><tbody>${Object.entries(a).map(([k, v]) => `<tr><th style="width:40%;text-transform:none;font-size:.9rem">${esc(k)}</th><td>${esc(Array.isArray(v) ? v.join(', ') : v)}</td></tr>`).join('')}</tbody></table></div>`;
-    return;
-  }
+  if (sub.kind === 'ptr') return ptrView(sub, head);
   if (sub.kind === 'declaration') {
     app.innerHTML = `${head}<div class="card"><p>Signed declaration (attendance and assessment extension fee).</p>${sub.signature ? `<img src="${sub.signature}" alt="Signature" style="max-width:320px;border:1px solid var(--line);border-radius:8px">` : ''}</div>`;
     return;
@@ -390,16 +438,42 @@ async function submissionView([id]) {
   $('#saveSend').onclick = async () => { await api(`staff/submissions/${id}/marking`, { method: 'PUT', body: { ...collect(), resend: true } }); toast('Saved. Sending updated copy to the team.'); setTimeout(route, 2500); };
 }
 
-// ------------------------------------------------------------------ PDF fallback (renders the filled .docx in the browser, then print to PDF)
-async function printDocView([id]) {
-  app.innerHTML = `<div class="no-print card"><div class="card-head"><div><h2 style="margin:0">Print or save as PDF</h2><p class="muted small" style="margin:4px 0 0">Automatic PDF conversion is not set up yet (see README: Microsoft 365 or Gotenberg). This preview is generated from the filled Word document. Choose <b>Save as PDF</b> in the print dialog. For a pixel-perfect copy, download the Word file and save it as PDF from Word.</p></div>
-    <div class="inline"><button class="btn secondary" data-dl="/api/staff/submissions/${id}/docx">Download Word</button><button class="btn" onclick="window.print()">Print / Save as PDF</button></div></div></div><div id="doc"><div class="empty"><span class="spinner dark"></span></div></div>`;
-  const res = await fetch(`/api/staff/submissions/${id}/docx`);
-  if (!res.ok) throw new Error('Could not build the document');
-  const blob = await res.blob();
-  for (let i = 0; i < 50 && !window.docx; i++) await new Promise((r) => setTimeout(r, 100));
-  $('#doc').innerHTML = '';
-  await window.docx.renderAsync(blob, $('#doc'), null, { inWrapper: true, ignoreLastRenderedPageBreak: false, breakPages: true });
+// ------------------------------------------------------------------ PTR: student answers + office use sections
+let ptrForm = null;
+async function ptrView(sub, head) {
+  ptrForm = ptrForm || await fetch('/ptr/form.json').then((r) => r.json());
+  const a = sub.data.answers || {};
+  const mk = sub.marking || {};
+  const id = sub.id;
+  const show = (q) => {
+    const v = a[q.id];
+    if (q.type === 'signature') return sub.signature ? `<img src="${sub.signature}" alt="Signature" style="max-width:260px">` : '<span class="muted">Not signed</span>';
+    if (q.options && typeof q.options[0] === 'object') return esc(q.options.find((o) => o.v === v)?.t || v || '');
+    return esc(q.type === 'date' ? fmtDate(v) : v ?? '');
+  };
+  const legacy = !a.full_name;
+  const studentPart = legacy
+    ? `<div class="card"><table class="table"><tbody>${Object.entries(a).map(([k, v]) => `<tr><th style="width:40%;text-transform:none;font-size:.9rem">${esc(k)}</th><td>${esc(Array.isArray(v) ? v.join(', ') : v)}</td></tr>`).join('')}</tbody></table></div>`
+    : ptrForm.pages.map((pg) => `<div class="section-banner">${esc(pg.title)}</div><div class="card"><table class="table"><tbody>${pg.questions.filter((q) => q.type !== 'heading').map((q) => `<tr><th style="width:55%;text-transform:none;font-size:.9rem;font-weight:500">${esc(q.label)}</th><td><b>${show(q)}</b></td></tr>`).join('')}</tbody></table></div>`).join('');
+  const input = (q) => {
+    const v = mk[q.id] ?? '';
+    if (q.type === 'heading') return `<h3 style="margin:14px 0 6px">${esc(q.label)}</h3>`;
+    if (q.type === 'choice') return `<div class="field"><span class="field-label">${esc(q.label)}</span>${q.help ? `<p class="muted small">${esc(q.help)}</p>` : ''}<div class="inline">${q.options.map((o) => `<label class="inline small"><input type="radio" name="pm_${q.id}" data-pm="${q.id}" value="${o.v}" ${v === o.v ? 'checked' : ''}> ${esc(o.t)}</label>`).join(' ')}</div></div>`;
+    const tag = q.type === 'textarea' ? `<textarea data-pm="${q.id}">${esc(v)}</textarea>` : `<input type="${q.type === 'date' ? 'date' : 'text'}" data-pm="${q.id}" value="${esc(v)}">`;
+    return `<label class="field"><span>${esc(q.label)}</span>${q.help ? `<span class="muted small">${esc(q.help)}</span>` : ''}${tag}</label>`;
+  };
+  app.innerHTML = `${head}${studentPart}
+    ${legacy ? '' : `<div class="card" id="office"><h2>Office use only <span class="badge">Staff</span></h2><p class="muted small">These sections are printed on the PTR document (Sections 5, 7, 8 and Evaluator Details).</p>
+      ${ptrForm.office.map((sec) => `<div class="section-banner">${esc(sec.title)}</div>${sec.text ? `<p class="muted">${esc(sec.text)}</p>` : ''}${sec.questions.map(input).join('')}`).join('')}
+      <div class="row-actions"><button class="btn secondary" id="save">Save</button><button class="btn" id="saveSend">Save and send updated copy to team</button></div></div>`}`;
+  if (legacy) return;
+  const collect = () => {
+    const marking = {};
+    $$('#office [data-pm]').forEach((e) => { if (e.type === 'radio') { if (e.checked) marking[e.dataset.pm] = e.value; } else marking[e.dataset.pm] = e.value; });
+    return { marking, outcomes: {}, status: 'reviewed' };
+  };
+  $('#save').onclick = async () => { await api(`staff/submissions/${id}/marking`, { method: 'PUT', body: collect() }); toast('Saved. Downloads now include it.'); };
+  $('#saveSend').onclick = async () => { await api(`staff/submissions/${id}/marking`, { method: 'PUT', body: { ...collect(), resend: true } }); toast('Saved. Sending updated copy to the team.'); setTimeout(route, 2500); };
 }
 
 // ------------------------------------------------------------------ printable timetable / payment plan
@@ -550,7 +624,9 @@ async function reportsView() {
 async function settingsView(_, qs) {
   const tab = qs.get('tab') || 'general';
   const s = structuredClone(settings);
-  const tabs = [['general', 'General'], ['ptr', 'PTR form'], ['videos', 'Videos & audio'], ['handover', 'LMS handover (Teams)'], ['notify', 'Notifications'], ['integrations', 'Integration status']];
+  const all = [['general', 'General'], ['ptr', 'PTR form'], ['videos', 'Videos & audio'], ['handover', 'LMS handover (Teams)'], ['notify', 'Notifications'], ['users', 'Users & logins'], ['keys', 'API keys'], ['integrations', 'Integration status'], ['account', 'My password']];
+  const tabs = isMaster() ? all : all.filter(([k]) => ['integrations', 'account'].includes(k));
+  if (!tabs.find(([k]) => k === tab)) { location.hash = `#/settings?tab=${tabs[0][0]}`; return; }
   app.innerHTML = `<h1>Settings</h1><div class="tabs">${tabs.map(([k, l]) => `<a href="#/settings?tab=${k}" class="${tab === k ? 'active' : ''}">${l}</a>`).join('')}</div><div id="tab" class="card"></div>`;
   const el = $('#tab');
   const saveBtn = '<div class="row-actions"><button class="btn" id="save">Save settings</button></div>';
@@ -576,11 +652,11 @@ async function settingsView(_, qs) {
 
   if (tab === 'ptr') {
     const p = s.ptr;
-    el.innerHTML = `<p class="muted">Use your own PTR form link, or build the PTR form here. When you send me the PTR document I can also turn it into these fields for you.</p>
+    el.innerHTML = `<p class="muted">Students complete the institute's <b>Pre-Training Review Form</b> in the portal, page by page. Staff download it as PDF or Word in the original layout, and fill in the office use sections on the submission page.</p>
       <label class="field"><span>Title</span><input type="text" id="pt" value="${esc(p.title || '')}"></label>
       <label class="field"><span>Instructions shown to students</span><textarea id="pi" style="min-height:70px">${esc(p.instructions || '')}</textarea></label>
       <div class="field"><span class="field-label">How should students complete the PTR?</span>
-        <label class="choice"><input type="radio" name="pm" value="form" ${p.mode !== 'link' ? 'checked' : ''}><span><b>Form in this portal</b> – answers are saved here, sent to the team and exportable</span></label>
+        <label class="choice"><input type="radio" name="pm" value="form" ${p.mode !== 'link' ? 'checked' : ''}><span><b>PTR document form in this portal</b> (recommended) – the full Pre-Training Review Form, downloadable as the original document</span></label>
         <label class="choice"><input type="radio" name="pm" value="link" ${p.mode === 'link' ? 'checked' : ''}><span><b>External link</b> – e.g. your Zoho or Microsoft Forms PTR; students confirm when done</span></label></div>
       <div id="linkbox"><label class="field"><span>PTR form link</span><input type="url" id="pu" value="${esc(p.url || '')}" placeholder="https://"></label>
         <label class="choice"><input type="checkbox" id="pe" ${p.embed ? 'checked' : ''}><span>Show the form inside the portal (only works if the form site allows embedding)</span></label></div>
@@ -594,7 +670,7 @@ async function settingsView(_, qs) {
       $$('[data-frm]').forEach((b) => b.onclick = () => { p.fields.splice(Number(b.dataset.frm), 1); draw(); });
       $$('[data-up]').forEach((b) => b.onclick = () => { const i = Number(b.dataset.up); if (i > 0) { [p.fields[i - 1], p.fields[i]] = [p.fields[i], p.fields[i - 1]]; draw(); } });
     };
-    const toggle = () => { const link = $('[name=pm]:checked').value === 'link'; $('#linkbox').classList.toggle('hidden', !link); $('#formbox').classList.toggle('hidden', link); };
+    const toggle = () => { const link = $('[name=pm]:checked').value === 'link'; $('#linkbox').classList.toggle('hidden', !link); $('#formbox').classList.add('hidden'); };
     $$('[name=pm]').forEach((r) => r.onchange = toggle);
     draw(); toggle();
     $('#addf').onclick = () => { p.fields.push({ id: `q${Date.now().toString(36)}`, label: '', type: 'text', required: false }); draw(); };
@@ -639,14 +715,79 @@ async function settingsView(_, qs) {
     saveWith(() => { const n = {}; $$('[data-n]').forEach((c) => { n[c.dataset.n] = c.checked; }); return { notifyEmails: $('#ne').value.trim(), notify: n }; });
   }
 
+  if (tab === 'account') {
+    el.innerHTML = `<h3>Change my password</h3><p class="muted small">Signed in as ${esc(me.name)} (${esc(me.email)}).</p>
+      <div class="grid g2" style="max-width:640px"><label class="field"><span>Current password</span><input type="password" id="pc" autocomplete="current-password"></label><span></span>
+      <label class="field"><span>New password</span><input type="password" id="pn" autocomplete="new-password"></label>
+      <label class="field"><span>Confirm new password</span><input type="password" id="pn2" autocomplete="new-password"></label></div>
+      <div class="row-actions" style="justify-content:flex-start"><button class="btn" id="pw">Update password</button></div>`;
+    $('#pw').onclick = async () => {
+      if ($('#pn').value !== $('#pn2').value) return toast('The new passwords do not match', true);
+      try { await api('auth/password', { method: 'POST', body: { current: $('#pc').value, password: $('#pn').value } }); toast('Password updated'); $$('#tab input').forEach((i) => { i.value = ''; }); } catch (e) { toast(e.message, true); }
+    };
+    return;
+  }
+
+  if (tab === 'users') {
+    const users = await api('staff/users');
+    el.innerHTML = `<div class="card-head"><div><h3 style="margin:0">Users and logins</h3><p class="muted small" style="margin:4px 0 0"><b>Master admin</b>: everything, including settings, users, API keys and deleting records. <b>Staff</b>: students, forms, marking, timetables, payment plans, key dates and reports.</p></div></div>
+      <div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Last sign in</th><th></th></tr></thead><tbody>
+      ${users.map((u) => `<tr><td><b>${esc(u.name)}</b>${u.id === me.id ? ' <span class="badge">You</span>' : ''}</td><td>${esc(u.email)}</td>
+        <td><select data-role="${u.id}"><option value="staff" ${u.role === 'staff' ? 'selected' : ''}>Staff</option><option value="master" ${u.role === 'master' ? 'selected' : ''}>Master admin</option></select></td>
+        <td>${u.active ? '<span class="badge ok">Active</span>' : '<span class="badge err">Disabled</span>'}</td><td class="small">${u.last_login ? fmtDateTime(u.last_login) : '<span class="muted">Never</span>'}</td>
+        <td style="white-space:nowrap"><button class="btn small secondary" data-reset="${u.id}">Reset password</button> <button class="btn small ghost" data-act="${u.id}" data-v="${u.active ? 0 : 1}">${u.active ? 'Disable' : 'Enable'}</button>${u.id !== me.id ? ` <button class="btn small ghost" data-udel="${u.id}">Delete</button>` : ''}</td></tr>`).join('')}
+      </tbody></table></div>
+      <h3 style="margin-top:22px">Add a login</h3>
+      <div class="grid g2"><label class="field"><span>Name</span><input type="text" id="un"></label><label class="field"><span>Email</span><input type="email" id="ue"></label>
+      <label class="field"><span>Temporary password</span><input type="text" id="up" placeholder="At least 10 characters, letters and numbers"></label>
+      <label class="field"><span>Role</span><select id="ur"><option value="staff">Staff</option><option value="master">Master admin</option></select></label></div>
+      <div class="row-actions" style="justify-content:flex-start"><button class="btn" id="uadd">Add login</button><button class="btn ghost" id="ugen">Suggest a password</button></div>
+      <p class="muted small">Share the temporary password with the person directly. They can change it in Settings &gt; My password.</p>`;
+    const gen = () => { const c = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789'; const r = crypto.getRandomValues(new Uint32Array(12)); return Array.from(r, (x) => c[x % c.length]).join('') + (r[0] % 10); };
+    $('#ugen').onclick = () => { $('#up').value = gen(); };
+    $('#uadd').onclick = async () => {
+      try { await api('staff/users', { method: 'POST', body: { name: $('#un').value, email: $('#ue').value, password: $('#up').value, role: $('#ur').value } }); toast('Login added'); route(); } catch (e) { toast(e.message, true); }
+    };
+    const upd = async (id, body, msg) => { try { await api(`staff/users/${id}`, { method: 'PUT', body }); toast(msg); route(); } catch (e) { toast(e.message, true); route(); } };
+    $$('[data-role]', el).forEach((x) => x.onchange = () => upd(x.dataset.role, { role: x.value }, 'Role updated'));
+    $$('[data-act]', el).forEach((x) => x.onclick = () => upd(x.dataset.act, { active: Number(x.dataset.v) }, x.dataset.v === '1' ? 'Login enabled' : 'Login disabled'));
+    $$('[data-reset]', el).forEach((x) => x.onclick = () => { const pw = prompt('New temporary password for this user (at least 10 characters, letters and numbers):', gen()); if (pw) upd(x.dataset.reset, { password: pw }, 'Password reset. Share it with the user.'); });
+    $$('[data-udel]', el).forEach((x) => x.onclick = async () => { if (!confirm('Delete this login? This cannot be undone.')) return; try { await api(`staff/users/${x.dataset.udel}`, { method: 'DELETE' }); toast('Login deleted'); route(); } catch (e) { toast(e.message, true); } });
+    return;
+  }
+
+  if (tab === 'keys') {
+    const k = await api('staff/keys');
+    const keyRow = (x) => `<div class="key-row"><div class="key-label"><b>${esc(x.label)}</b><div class="small muted"><code>${esc(x.key)}</code>${x.fromCloudflare ? ' · <span class="badge">set in Cloudflare (takes priority)</span>' : ''}${x.saved ? ` · saved ${esc(fmtDateTime(x.updated_at))}${x.updated_by ? ` by ${esc(x.updated_by)}` : ''}` : ''}</div></div>
+      <div class="key-input"><input type="${x.secret ? 'password' : 'text'}" data-key="${esc(x.key)}" placeholder="${x.saved ? esc(x.preview) + (x.secret ? '  (saved, type to replace)' : '') : 'Not set'}" value="${x.secret ? '' : esc(x.preview)}" autocomplete="off">
+      ${x.saved ? `<button class="btn small ghost" data-kclear="${esc(x.key)}" title="Remove">&times;</button>` : ''}</div></div>`;
+    el.innerHTML = `<h3 style="margin-top:0">API keys and connections</h3>
+      <p class="muted small">Keys are stored in the portal database and are never shown again in full. Values set as Cloudflare variables take priority. Only the master admin can see this page.</p>
+      ${k.groups.map((g) => `<div class="section-banner">${esc(g.group)}</div>${g.keys.map(keyRow).join('')}`).join('')}
+      <div class="section-banner">Other APIs</div>${k.custom.map(keyRow).join('') || '<p class="muted small">No other keys yet.</p>'}
+      <div class="grid g2" style="align-items:end"><label class="field"><span>New key name</span><input type="text" id="cn" placeholder="e.g. ZOHO_API_KEY"></label><label class="field"><span>Value</span><input type="password" id="cv" autocomplete="off"></label></div>
+      <div class="row-actions"><button class="btn" id="ksave">Save API keys</button></div>`;
+    $('#ksave').onclick = async () => {
+      const patch = {};
+      $$('[data-key]', el).forEach((i) => { const orig = i.type === 'password' ? '' : (k.groups.flatMap((g) => g.keys).find((x) => x.key === i.dataset.key)?.preview || ''); if (i.value.trim() !== orig) patch[i.dataset.key] = i.value.trim(); });
+      const cn = $('#cn').value.trim().toUpperCase().replace(/[^A-Z0-9_]/g, '_');
+      if (cn && $('#cv').value) patch[cn] = $('#cv').value;
+      if (!Object.keys(patch).length) return toast('Nothing changed');
+      try { await api('staff/keys', { method: 'PUT', body: patch }); integrations = await api('staff/integrations'); toast('API keys saved'); route(); } catch (e) { toast(e.message, true); }
+    };
+    $$('[data-kclear]', el).forEach((b) => b.onclick = async () => { if (!confirm(`Remove ${b.dataset.kclear}?`)) return; await api('staff/keys', { method: 'PUT', body: { [b.dataset.kclear]: '' } }); integrations = await api('staff/integrations'); toast('Key removed'); route(); });
+    return;
+  }
+
   if (tab === 'integrations') {
     const row = (ok, name, detail) => `<li><span class="badge ${ok ? 'ok' : 'warn'}">${ok ? 'Connected' : 'Not set'}</span><div class="space"><b>${name}</b><div class="small muted">${detail}</div></div></li>`;
-    el.innerHTML = `<p class="muted">These are set as environment variables in Cloudflare (Pages project &gt; Settings &gt; Variables and Secrets). See the README for step-by-step setup.</p>
+    el.innerHTML = `<p class="muted">Add these in <a href="#/settings?tab=keys">Settings &gt; API keys</a> (master admin), or as variables in Cloudflare (Workers &gt; sit-orientation &gt; Settings &gt; Variables and Secrets). See the README for step-by-step setup.</p>
       <ul class="list-plain">
         ${row(integrations.graph, 'Microsoft 365 (Outlook email, SharePoint, PDF)', integrations.graph ? `Sending from ${esc(integrations.mailFrom)}. Files saved to ${esc(integrations.drive)}.` : 'GRAPH_TENANT_ID, GRAPH_CLIENT_ID, GRAPH_CLIENT_SECRET, GRAPH_MAIL_FROM')}
         ${row(integrations.teamsWebhook, 'Teams channel/chat notifications', integrations.teamsWebhook ? 'Posting a card for each submission.' : 'TEAMS_WEBHOOK_URL (Teams Workflows webhook)')}
         ${row(integrations.flowWebhook, 'Power Automate flow (optional)', integrations.flowWebhook ? 'Each submission is posted to your flow with the files.' : 'FLOW_WEBHOOK_URL')}
-        ${row(!!integrations.pdf, 'PDF conversion', integrations.pdf ? esc(integrations.pdf) : 'Uses Microsoft 365 when connected (or GOTENBERG_URL). Until then, PDF opens a print preview and Word downloads always work.')}
+        ${row(true, 'PDF downloads', 'Built in: PDF downloads are made in your browser from the original documents (no setup needed). Microsoft 365 or Gotenberg, if added, also attach a PDF to the emails.')}
+        ${row((integrations.ai || []).length > 0, 'AI tools', (integrations.ai || []).length ? `Keys saved: ${esc(integrations.ai.join(', '))}` : 'Add an Anthropic, OpenAI or Gemini key in Settings &gt; API keys.')}
       </ul>`;
   }
 }

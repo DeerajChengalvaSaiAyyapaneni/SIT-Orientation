@@ -1,7 +1,7 @@
 // Default portal settings. Everything here can be changed in Staff > Settings (stored in D1).
 export const DEFAULT_SETTINGS = {
-  "orgName": "Student Orientation Portal",
-  "logoUrl": "",
+  "orgName": "Stanford Institute of Technology",
+  "logoUrl": "/assets/img/emblem.png",
   "welcome": "Please complete each step below. It takes about 60 to 75 minutes. Ask a staff member if you need help at any time.",
   "courses": [
     {

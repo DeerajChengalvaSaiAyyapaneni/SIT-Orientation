@@ -97,3 +97,29 @@ CREATE TABLE IF NOT EXISTS activity (
   action TEXT,
   detail TEXT
 );
+
+-- Staff logins (master admin + staff) and sessions
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'staff',   -- 'master' | 'staff'
+  pass_hash TEXT NOT NULL,              -- PBKDF2-SHA256, base64
+  salt TEXT NOT NULL,
+  active INTEGER DEFAULT 1,
+  last_login TEXT,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  token TEXT PRIMARY KEY,               -- SHA-256 of the cookie value
+  user_id TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+-- API keys entered in the portal (Microsoft 365, Teams, Power Automate, AI tools). Never returned in full.
+CREATE TABLE IF NOT EXISTS secrets (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_by TEXT,
+  updated_at TEXT DEFAULT (datetime('now'))
+);

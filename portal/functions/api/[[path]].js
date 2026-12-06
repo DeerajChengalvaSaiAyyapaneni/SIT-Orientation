@@ -1,10 +1,12 @@
 // Orientation portal API (Cloudflare Pages Functions + D1).
 //   /api/public/*  used by the student orientation flow
-//   /api/staff/*   used by the staff dashboard (protect with Cloudflare Access if you want a login later)
+//   /api/auth/*    staff login (master admin + staff accounts)
+//   /api/staff/*   used by the staff dashboard (login required; some actions master admin only)
 import { fillDocx, answerStrings } from '../_lib/docx.js';
 import { graphEnabled, uploadFile, convertToPdf, sendMail } from '../_lib/graph.js';
 import { postTeamsCard, postFlow } from '../_lib/notify.js';
 import { DEFAULT_SETTINGS } from '../_lib/defaults.js';
+import { hashPassword, verifyPassword, createSession, currentUser, endSession, passwordProblem, KEY_CATALOG, KEY_NAME, loadSecrets, mergeEnv, mask } from '../_lib/auth.js';
 
 const json = (data, status = 200, headers = {}) =>
   new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...headers } });
@@ -55,34 +57,65 @@ function dataUrlBytes(dataUrl) {
 const fmtDate = (iso) => { if (!iso) return ''; const [y, m, d] = iso.slice(0, 10).split('-'); return d ? `${d}/${m}/${y}` : iso; };
 const fullName = (s) => `${s.first_name || ''} ${s.last_name || ''}`.trim();
 
-/** Build the filled .docx for a submission. Returns { bytes, filename } or null for kinds without a template. */
-async function buildDocx(env, origin, sub, student) {
+let ptrFormCache = null;
+async function loadPtrForm(env, origin) {
+  if (!ptrFormCache) ptrFormCache = await (await env.ASSETS.fetch(new URL('/ptr/form.json', origin))).json();
+  return ptrFormCache;
+}
+const DATE_KEYS = /(^|_)(date|dob)$/;
+const fmtDates = (o) => Object.fromEntries(Object.entries(o || {}).map(([k, v]) => [k, DATE_KEYS.test(k) && typeof v === 'string' ? fmtDate(v) : v]));
+
+/**
+ * Everything needed to fill a submission's document, in Word (server) or PDF (browser, pdf-fill.js).
+ * Returns null for submissions without a document template.
+ */
+async function fillData(env, origin, sub, student) {
   const data = parse(sub.data, {});
+  const marking = parse(sub.marking, {});
+  const date = fmtDate(data.date || '');
+  const name = fullName(student);
   const fields = {
-    name: fullName(student), date: fmtDate(data.date || sub.created_at), course: data.course || `${student.course_code || ''} ${student.course_name || ''}`.trim(),
+    name, date, course: data.course || `${student.course_code || ''} ${student.course_name || ''}`.trim(),
     student_number: student.student_number || '', ...(data.fields || {}),
   };
-  const signaturePng = dataUrlBytes(sub.signature);
-  const base = `${fullName(student)} - ${sub.kind === 'llnd' ? `LLND ${sub.form_code}` : 'Declaration'} - ${fields.date.replace(/\//g, '-')}`;
+  const out = { kind: sub.kind, fields, answers: {}, marking: fmtDates(marking), outcomes: parse(sub.outcomes, {}), choices: {}, labels: {}, signature: sub.signature || null };
   if (sub.kind === 'llnd') {
     const forms = await loadForms(env, origin);
     const form = forms.find((f) => f.code === sub.form_code);
     if (!form) throw new Error(`Unknown LLND form ${sub.form_code}`);
-    const tpl = await asset(env, origin, `/llnd/templates/${form.template}`);
-    const marking = parse(sub.marking, {});
-    const blob = await fillDocx(tpl, {
-      fields, answers: answerStrings(form, data.answers || {}),
-      marking: { ...marking, assessor_date: fmtDate(marking.assessor_date) },
-      outcomes: parse(sub.outcomes, {}), signaturePng,
-    });
-    return { bytes: new Uint8Array(await blob.arrayBuffer()), filename: `${base}.docx` };
-  }
-  if (sub.kind === 'declaration') {
-    const tpl = await asset(env, origin, '/declaration/template.docx');
-    const blob = await fillDocx(tpl, { fields, signaturePng });
-    return { bytes: new Uint8Array(await blob.arrayBuffer()), filename: `${base}.docx` };
-  }
-  return null;
+    out.answers = answerStrings(form, data.answers || {});
+    for (const sec of form.sections) for (const q of sec.questions) out.labels[q.id] = `${sec.title} - ${q.label}`;
+    out.docx = `/llnd/templates/${form.template}`;
+    out.pdf = `/llnd/pdf/${form.template.replace(/\.docx$/, '')}`;
+    out.title = `LLND ${sub.form_code}`;
+  } else if (sub.kind === 'ptr') {
+    const a = data.answers || {};
+    if (data.mode === 'link' || !a.full_name) return null; // completed outside the portal
+    Object.assign(fields, fmtDates(a));
+    fields.full_name = a.full_name || name;
+    fields.student_date = fmtDate(a.student_date || data.date);
+    fields.ack_date = fmtDate(marking.ack_date || a.student_date || data.date);
+    out.choices = { ...a, ...marking };
+    out.answers = { q3_10: a.q3_10 === 'yes' ? 'Yes' : a.q3_10 === 'no' ? 'No' : '' };
+    out.docx = '/ptr/template.docx';
+    out.pdf = '/ptr/template';
+    out.title = 'PTR';
+  } else if (sub.kind === 'declaration') {
+    out.docx = '/declaration/template.docx';
+    out.pdf = '/declaration/template';
+    out.title = 'Declaration';
+  } else return null;
+  out.filename = `${name} - ${out.title} - ${(fields.date || '').replace(/\//g, '-')}`;
+  return out;
+}
+
+/** Build the filled .docx for a submission. Returns { bytes, filename } or null for kinds without a template. */
+async function buildDocx(env, origin, sub, student) {
+  const fd = await fillData(env, origin, sub, student);
+  if (!fd) return null;
+  const tpl = await asset(env, origin, fd.docx);
+  const blob = await fillDocx(tpl, { ...fd, signaturePng: dataUrlBytes(fd.signature) });
+  return { bytes: new Uint8Array(await blob.arrayBuffer()), filename: `${fd.filename}.docx` };
 }
 
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
@@ -218,7 +251,7 @@ function download(bytes, filename, mime) {
 let schemaReady = false;
 async function ensureSchema(env, origin) {
   if (schemaReady) return;
-  const ok = await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='activity'").first();
+  const ok = await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='secrets'").first();
   if (!ok) {
     const sql = await (await env.ASSETS.fetch(new URL('/schema.sql', origin))).text();
     const stmts = sql.split(';').map((x) => x.replace(/--.*$/gm, '').trim()).filter(Boolean);
@@ -229,7 +262,8 @@ async function ensureSchema(env, origin) {
 
 // ---------------------------------------------------------------- router
 export async function onRequest(context) {
-  const { request, env, params } = context;
+  const { request, params } = context;
+  let env = context.env;
   const url = new URL(request.url);
   const origin = url.origin;
   const parts = (params.path || []).map(decodeURIComponent);
@@ -238,13 +272,66 @@ export async function onRequest(context) {
   if (!env.DB) return bad('D1 database binding "DB" is not configured. See README.', 500);
   try {
     await ensureSchema(env, origin);
+    const rawEnv = env;
+    env = mergeEnv(env, await loadSecrets(env)); // API keys saved in the portal; Cloudflare variables win
+    context = { ...context, env, rawEnv };
     if (area === 'public') return await publicApi(context, rest, m, origin);
-    if (area === 'staff') return await staffApi(context, rest, m, origin, url);
+    if (area === 'auth') return await authApi(context, rest, m, url);
+    if (area === 'staff') {
+      const user = await currentUser(env, request);
+      if (!user) return json({ error: 'login-required' }, 401);
+      context.user = user;
+      const [res, , sub] = rest;
+      const masterOnly = (res === 'settings' && m !== 'GET') || res === 'users' || res === 'keys'
+        || (m === 'DELETE' && ((res === 'students' && !sub) || res === 'timetables'));
+      if (masterOnly && user.role !== 'master') return bad('Only the master admin can do this', 403);
+      return await staffApi(context, rest, m, origin, url);
+    }
     return bad('Not found', 404);
   } catch (e) {
     if (/no such table/i.test(e.message)) return bad('Database tables are missing. Run schema.sql (see README).', 500);
     return bad(e.message || String(e), 500);
   }
+}
+
+// ---------------------------------------------------------------- staff login
+async function authApi({ request, env }, p, m, url) {
+  const secure = url.protocol === 'https:';
+  const users = (await env.DB.prepare('SELECT COUNT(*) n FROM users').first()).n;
+  if (p[0] === 'me' && m === 'GET') {
+    const user = await currentUser(env, request);
+    return json({ user, setup: users === 0 }, user ? 200 : 401);
+  }
+  if (p[0] === 'setup' && m === 'POST') { // first visit only: create the master admin
+    if (users > 0) return bad('Setup is already complete', 403);
+    const b = await body(request);
+    if (!b.name || !/^\S+@\S+\.\S+$/.test(b.email || '')) return bad('Enter your name and email');
+    const prob = passwordProblem(b.password); if (prob) return bad(prob);
+    const { hash, salt } = await hashPassword(b.password);
+    const id = uid();
+    await env.DB.prepare("INSERT INTO users (id, email, name, role, pass_hash, salt) VALUES (?, ?, ?, 'master', ?, ?)").bind(id, b.email.trim().toLowerCase(), b.name.trim(), hash, salt).run();
+    await log(env, null, 'master admin created', b.email);
+    return json({ ok: true }, 200, { 'set-cookie': await createSession(env, id, secure) });
+  }
+  if (p[0] === 'login' && m === 'POST') {
+    const b = await body(request);
+    const u = await env.DB.prepare('SELECT * FROM users WHERE email = ?').bind(String(b.email || '').trim().toLowerCase()).first();
+    if (!u || !u.active || !(await verifyPassword(String(b.password || ''), u))) return bad('Email or password is incorrect', 401);
+    return json({ ok: true }, 200, { 'set-cookie': await createSession(env, u.id, secure) });
+  }
+  if (p[0] === 'logout' && m === 'POST') return json({ ok: true }, 200, { 'set-cookie': await endSession(env, request, secure) });
+  if (p[0] === 'password' && m === 'POST') {
+    const me = await currentUser(env, request);
+    if (!me) return json({ error: 'login-required' }, 401);
+    const b = await body(request);
+    const u = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(me.id).first();
+    if (!(await verifyPassword(String(b.current || ''), u))) return bad('Current password is incorrect');
+    const prob = passwordProblem(b.password); if (prob) return bad(prob);
+    const { hash, salt } = await hashPassword(b.password);
+    await env.DB.prepare('UPDATE users SET pass_hash = ?, salt = ? WHERE id = ?').bind(hash, salt, me.id).run();
+    return json({ ok: true });
+  }
+  return bad('Not found', 404);
 }
 
 async function publicApi({ request, env, waitUntil }, p, m, origin) {
@@ -255,7 +342,7 @@ async function publicApi({ request, env, waitUntil }, p, m, origin) {
   if (p[0] === 'students' && p.length === 1 && m === 'POST') {
     const b = await body(request);
     if (!b.first_name || !b.last_name) return bad('First and last name are required');
-    const id = await insertRow(env, 'students', { ...b, orientation_date: b.orientation_date || new Date().toISOString().slice(0, 10), progress: { started: now() } }, STUDENT_FIELDS.concat('progress'));
+    const id = await insertRow(env, 'students', { ...b, progress: { started: now() } }, STUDENT_FIELDS.concat('progress'));
     await log(env, id, 'orientation started', `${b.first_name} ${b.last_name} - ${b.course_code || ''}`);
     return json({ id });
   }
@@ -265,6 +352,24 @@ async function publicApi({ request, env, waitUntil }, p, m, origin) {
   if (!student) return bad('Student not found', 404);
   const progress = parse(student.progress, {});
   const setProgress = async (k, v) => { progress[k] = v; await env.DB.prepare("UPDATE students SET progress = ?, updated_at = datetime('now') WHERE id = ?").bind(JSON.stringify(progress), sid).run(); };
+
+  // A student can go back and correct their details; re-submitted forms replace the earlier copy.
+  if (p.length === 2 && m === 'PUT') {
+    const b = await body(request);
+    await updateRow(env, 'students', sid, b, ['first_name', 'last_name', 'email', 'phone', 'dob', 'student_number', 'usi', 'nationality', 'course_code', 'course_name', 'orientation_date']);
+    await log(env, sid, 'details updated by student');
+    return json({ ok: true });
+  }
+  const existing = async (kind) => (await env.DB.prepare('SELECT id FROM submissions WHERE student_id = ? AND kind = ? ORDER BY created_at DESC LIMIT 1').bind(sid, kind).first())?.id;
+  const saveSubmission = async (kind, data, signature = null, form_code = null) => {
+    const old = await existing(kind);
+    if (old) {
+      await env.DB.prepare("UPDATE submissions SET data = ?, signature = ?, form_code = ?, notify = '{}', updated_at = datetime('now') WHERE id = ?")
+        .bind(JSON.stringify(data), signature, form_code, old).run();
+      return { id: old, updated: true };
+    }
+    return { id: await insertRow(env, 'submissions', { student_id: sid, kind, data, signature, form_code }, ['student_id', 'kind', 'data', 'signature', 'form_code']), updated: false };
+  };
 
   if (p.length === 2 && m === 'GET') {
     return json({ id: sid, first_name: student.first_name, last_name: student.last_name, course_code: student.course_code, course_name: student.course_name, progress });
@@ -276,18 +381,20 @@ async function publicApi({ request, env, waitUntil }, p, m, origin) {
   }
   if (p[2] === 'ptr' && m === 'POST') {
     const b = await body(request);
-    const id = await insertRow(env, 'submissions', { student_id: sid, kind: 'ptr', data: { answers: b.answers || {}, mode: s.ptr?.mode, date: new Date().toISOString().slice(0, 10) } }, ['student_id', 'kind', 'data']);
+    const a = b.answers || {};
+    const { id, updated } = await saveSubmission('ptr', { answers: a, mode: b.mode || (a.full_name ? 'document' : s.ptr?.mode), date: a.student_date || b.date || '' }, b.signature || null);
     await setProgress('ptr', now());
-    await log(env, sid, 'PTR submitted');
+    await log(env, sid, updated ? 'PTR updated' : 'PTR submitted');
     waitUntil(deliver(env, origin, id).catch(() => {}));
     return json({ id, handover: handoverInfo(s, student) });
   }
   if (p[2] === 'declaration' && m === 'POST') {
     const b = await body(request);
     if (!b.accepted || !b.signature) return bad('Please tick the acknowledgement and sign');
-    const id = await insertRow(env, 'submissions', { student_id: sid, kind: 'declaration', data: { accepted: true, date: new Date().toISOString().slice(0, 10) }, signature: b.signature }, ['student_id', 'kind', 'data', 'signature']);
+    if (!b.date) return bad('Please enter the date');
+    const { id, updated } = await saveSubmission('declaration', { accepted: true, date: b.date }, b.signature);
     await setProgress('declaration', now());
-    await log(env, sid, 'Declaration signed');
+    await log(env, sid, updated ? 'Declaration re-signed' : 'Declaration signed');
     waitUntil(deliver(env, origin, id).catch(() => {}));
     return json({ id });
   }
@@ -296,9 +403,11 @@ async function publicApi({ request, env, waitUntil }, p, m, origin) {
     const forms = await loadForms(env, origin);
     const form = forms.find((f) => f.code === b.code);
     if (!form) return bad('Unknown LLND form');
-    const id = uid();
+    const old = await existing('llnd');
+    const id = old || uid();
     const stmts = [];
     const answers = { ...(b.answers || {}) };
+    if (old) stmts.push(env.DB.prepare('DELETE FROM uploads WHERE submission_id = ? AND question_id IN (SELECT value FROM json_each(?))').bind(old, JSON.stringify([...new Set((b.uploads || []).map((u) => u.questionId))])));
     for (const u of b.uploads || []) {
       const bytes = dataUrlBytes(u.dataUrl);
       if (!bytes) continue;
@@ -306,11 +415,13 @@ async function publicApi({ request, env, waitUntil }, p, m, origin) {
       stmts.push(env.DB.prepare('INSERT INTO uploads (id, submission_id, student_id, question_id, filename, mime, size, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
         .bind(uid(), id, sid, u.questionId, String(u.name).slice(0, 120), u.type || 'application/octet-stream', bytes.length, bytes));
     }
-    stmts.unshift(env.DB.prepare('INSERT INTO submissions (id, student_id, kind, form_code, data, signature) VALUES (?, ?, ?, ?, ?, ?)')
-      .bind(id, sid, 'llnd', form.code, JSON.stringify({ answers, date: b.date || new Date().toISOString().slice(0, 10), course: form.title }), b.signature || null));
+    const llndData = JSON.stringify({ answers, date: b.date || '', course: form.title });
+    stmts.unshift(old
+      ? env.DB.prepare("UPDATE submissions SET form_code = ?, data = ?, signature = ?, notify = '{}', status = 'submitted', updated_at = datetime('now') WHERE id = ?").bind(form.code, llndData, b.signature || null, old)
+      : env.DB.prepare('INSERT INTO submissions (id, student_id, kind, form_code, data, signature) VALUES (?, ?, ?, ?, ?, ?)').bind(id, sid, 'llnd', form.code, llndData, b.signature || null));
     await env.DB.batch(stmts);
     await setProgress('llnd', now());
-    await log(env, sid, 'LLND submitted', form.code);
+    await log(env, sid, old ? 'LLND updated' : 'LLND submitted', form.code);
     waitUntil(deliver(env, origin, id).catch(() => {}));
     return json({ id });
   }
@@ -324,9 +435,80 @@ function handoverInfo(s, student) {
   return { message, chatLink: h.chatLink || '', users: h.users || '', topic: h.topic || '', showOnStudentScreen: !!h.showOnStudentScreen };
 }
 
-async function staffApi({ request, env, waitUntil }, p, m, origin, url) {
+async function staffApi({ request, env, rawEnv, waitUntil, user }, p, m, origin, url) {
   const q = url.searchParams;
   const [res, id, sub, subId] = p;
+
+  // ---- user accounts (master admin)
+  if (res === 'users') {
+    if (!id && m === 'GET') return json((await env.DB.prepare('SELECT id, email, name, role, active, last_login, created_at FROM users ORDER BY role, name').all()).results);
+    if (!id && m === 'POST') {
+      const b = await body(request);
+      if (!b.name || !/^\S+@\S+\.\S+$/.test(b.email || '')) return bad('Enter a name and a valid email');
+      const prob = passwordProblem(b.password); if (prob) return bad(prob);
+      const { hash, salt } = await hashPassword(b.password);
+      try {
+        await env.DB.prepare('INSERT INTO users (id, email, name, role, pass_hash, salt) VALUES (?, ?, ?, ?, ?, ?)')
+          .bind(uid(), b.email.trim().toLowerCase(), b.name.trim(), b.role === 'master' ? 'master' : 'staff', hash, salt).run();
+      } catch { return bad('A user with this email already exists'); }
+      await log(env, null, 'user added', `${b.email} (${b.role})`);
+      return json({ ok: true });
+    }
+    const target = id && await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(id).first();
+    if (!target) return bad('User not found', 404);
+    const masters = (await env.DB.prepare("SELECT COUNT(*) n FROM users WHERE role = 'master' AND active = 1").first()).n;
+    const lastMaster = target.role === 'master' && target.active && masters <= 1;
+    if (m === 'PUT') {
+      const b = await body(request);
+      if (lastMaster && (b.role === 'staff' || b.active === 0)) return bad('Keep at least one active master admin');
+      if (b.name) await env.DB.prepare('UPDATE users SET name = ? WHERE id = ?').bind(String(b.name).trim(), id).run();
+      if (b.role) await env.DB.prepare('UPDATE users SET role = ? WHERE id = ?').bind(b.role === 'master' ? 'master' : 'staff', id).run();
+      if (b.active === 0 || b.active === 1) {
+        await env.DB.prepare('UPDATE users SET active = ? WHERE id = ?').bind(b.active, id).run();
+        if (!b.active) await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id).run();
+      }
+      if (b.password) {
+        const prob = passwordProblem(b.password); if (prob) return bad(prob);
+        const { hash, salt } = await hashPassword(b.password);
+        await env.DB.batch([env.DB.prepare('UPDATE users SET pass_hash = ?, salt = ? WHERE id = ?').bind(hash, salt, id), env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id)]);
+      }
+      return json({ ok: true });
+    }
+    if (m === 'DELETE') {
+      if (lastMaster || target.id === user.id) return bad(target.id === user.id ? 'You cannot delete your own account' : 'Keep at least one active master admin');
+      await env.DB.batch([env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id), env.DB.prepare('DELETE FROM users WHERE id = ?').bind(id)]);
+      await log(env, null, 'user deleted', target.email);
+      return json({ ok: true });
+    }
+  }
+
+  // ---- API keys (master admin). Values are never sent back in full.
+  if (res === 'keys') {
+    const { results } = await env.DB.prepare('SELECT key, value, updated_by, updated_at FROM secrets').all();
+    const saved = Object.fromEntries(results.map((r) => [r.key, r]));
+    if (m === 'GET') {
+      const known = new Set(KEY_CATALOG.flatMap((g) => g.keys.map((k) => k[0])));
+      const view = (k, label, secret) => ({ key: k, label, secret: !!secret, saved: !!saved[k], preview: saved[k] ? (secret ? mask(saved[k].value) : saved[k].value) : '',
+        fromCloudflare: !!(rawEnv && rawEnv[k] && typeof rawEnv[k] === 'string'), updated_by: saved[k]?.updated_by || '', updated_at: saved[k]?.updated_at || '' });
+      return json({
+        groups: KEY_CATALOG.map((g) => ({ group: g.group, keys: g.keys.map(([k, l, sec]) => view(k, l, sec)) })),
+        custom: results.filter((r) => !known.has(r.key)).map((r) => view(r.key, r.key, true)),
+      });
+    }
+    if (m === 'PUT') {
+      const b = await body(request); // { KEY: 'value' | '' (delete) }
+      const stmts = [];
+      for (const [k, v] of Object.entries(b || {})) {
+        if (!KEY_NAME.test(k)) return bad(`"${k}" is not a valid key name (use CAPITALS, digits and _)`);
+        if (v === null || v === '') stmts.push(env.DB.prepare('DELETE FROM secrets WHERE key = ?').bind(k));
+        else stmts.push(env.DB.prepare("INSERT INTO secrets (key, value, updated_by, updated_at) VALUES (?, ?, ?, datetime('now')) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_by = excluded.updated_by, updated_at = excluded.updated_at")
+          .bind(k, String(v).trim(), user.email));
+      }
+      if (stmts.length) await env.DB.batch(stmts);
+      await log(env, null, 'API keys updated', Object.keys(b || {}).join(', '));
+      return json({ ok: true });
+    }
+  }
 
   if (res === 'integrations' && m === 'GET') {
     return json({
@@ -334,6 +516,8 @@ async function staffApi({ request, env, waitUntil }, p, m, origin, url) {
       drive: env.GRAPH_DRIVE_ID ? 'SharePoint library' : graphEnabled(env) ? `OneDrive of ${env.GRAPH_MAIL_FROM}` : null,
       teamsWebhook: !!env.TEAMS_WEBHOOK_URL, flowWebhook: !!env.FLOW_WEBHOOK_URL, gotenberg: !!env.GOTENBERG_URL,
       pdf: graphEnabled(env) ? 'Microsoft 365 (Word rendering)' : env.GOTENBERG_URL ? 'Gotenberg (LibreOffice)' : null,
+      ai: ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY'].filter((k) => env[k]).map((k) => k.split('_')[0][0] + k.split('_')[0].slice(1).toLowerCase()),
+      user,
     });
   }
   if (res === 'settings') {
@@ -386,7 +570,7 @@ async function staffApi({ request, env, waitUntil }, p, m, origin, url) {
     if (!sub) {
       if (m === 'GET') {
         const [subs, plans, dates, act] = await Promise.all([
-          env.DB.prepare('SELECT id, kind, form_code, status, notify, file_url, handover_at, created_at, updated_at FROM submissions WHERE student_id = ? ORDER BY created_at').bind(id).all(),
+          env.DB.prepare("SELECT id, kind, form_code, status, notify, file_url, handover_at, created_at, updated_at, CASE WHEN kind = 'ptr' THEN data END AS data FROM submissions WHERE student_id = ? ORDER BY created_at").bind(id).all(),
           env.DB.prepare('SELECT * FROM payment_plans WHERE student_id = ? ORDER BY created_at DESC').bind(id).all(),
           env.DB.prepare('SELECT * FROM key_dates WHERE student_id = ? ORDER BY date').bind(id).all(),
           env.DB.prepare('SELECT * FROM activity WHERE student_id = ? ORDER BY id DESC LIMIT 50').bind(id).all(),
@@ -446,9 +630,14 @@ async function staffApi({ request, env, waitUntil }, p, m, origin, url) {
       const b = await body(request);
       await env.DB.prepare("UPDATE submissions SET marking = ?, outcomes = ?, status = ?, updated_at = datetime('now') WHERE id = ?")
         .bind(JSON.stringify(b.marking || {}), JSON.stringify(b.outcomes || {}), b.status || 'marked', id).run();
-      await log(env, s.student_id, 'LLND marking saved', s.form_code);
+      await log(env, s.student_id, s.kind === 'ptr' ? 'PTR office section saved' : 'LLND marking saved', s.form_code || '');
       if (b.resend) waitUntil(deliver(env, origin, id).catch(() => {}));
       return json({ ok: true });
+    }
+    if (sub === 'fill' && m === 'GET') {
+      const fd = await fillData(env, origin, s, student);
+      if (!fd) return bad('This submission has no document template', 404);
+      return json(fd);
     }
     if (sub === 'docx' && m === 'GET') {
       const doc = await buildDocx(env, origin, s, student);

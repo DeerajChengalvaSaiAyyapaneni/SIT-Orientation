@@ -1,20 +1,32 @@
 # Student Orientation Portal
 
-A no-login web portal for student orientation, built for **Cloudflare Workers** (static assets + API + D1 database).
+The Stanford Institute of Technology student orientation portal, built for **Cloudflare Workers** (static assets + API + D1 database). Students need no login. Staff sign in.
 
 **Students** open the site, enter their details, choose their course, then complete:
-1. **Pre-Training Review (PTR)**: a placeholder form for now. Swap in your PTR link or questions under Staff > Settings > PTR form.
+1. **Pre-Training Review (PTR)**: the institute's Pre-Training Review Form (sections 1 to 4 and the student declaration with signature), page by page. Staff complete the office use sections (5, 7, 8 and evaluator details).
 2. **LLND assessment**: one form per course, built from your 10 LLND Student Guides, with the same pages as your Zoho form (Instruction, Questions, Digital Literacy, Oral Communication, Student Declaration with signature).
-3. **Attendance & assessment extension declaration**: attendance is mandatory, and each assessment extension costs $350 per unit. The student signs it.
+3. **Attendance & assessment extension declaration**: attendance is mandatory, and each assessment extension costs $350 per unit. The student signs it, and staff download it as an official document on the institute letterhead.
 4. **Two orientation videos**: placeholders until you add the links in Settings.
 
+Students can go back to any earlier page (Back buttons, or click a finished step at the top). Re-submitting a form replaces the earlier copy. Every date is typed in by the student; nothing is filled in automatically.
+
 **Staff** (`/staff.html`) can:
-- **Download completed LLNDs as PDF or Word.** The download is the original LLND document with the student's answers, signature and assessor marking filled in, so the layout matches the original.
+- **Download the PTR, LLND and declaration as PDF or Word.** The PDF is the original document page for page (banners, headings, tables, text boxes, logo and footer) with the answers, ticks, signature and marking written into the boxes. It is built in the browser, so it works without any extra setup.
 - Mark the LLND online. The question outcomes (Yes/No), ACSF levels, support plan and assessor declaration are written into the same document.
 - Send every submission to the Indian team automatically through **Outlook email** (PDF and Word attached, plus any uploaded files) and/or a **Teams** card with download links.
 - **LMS handover**: when a student submits the PTR, a "Type in Teams" button opens the *LMS handover* chat with the message already typed but **not sent** (see the note below).
 - Keep student records: details, enrolment dates, linked **timetable** (downloadable as PDF or a calendar file), **payment plans** built from the student's request, and **compulsory/key dates**.
-- Download **CSV reports** (students, submitted forms and LLND levels, PTR answers, payment instalments, key dates). There are no logins, so anyone with the link can do this.
+- Download **CSV reports** (students, submitted forms and LLND levels, PTR answers, payment instalments, key dates).
+
+### Staff logins
+- The first person to open `/staff.html` after deploying creates the **master admin** account. Do this straight away.
+- **Master admin**: everything, plus Settings, **Users & logins** (add staff, reset passwords, disable or delete logins) and **API keys**, and deleting students or timetables.
+- **Staff**: students, forms, marking, timetables, payment plans, key dates and reports. Staff can change their own password in Settings > My password.
+- Passwords are stored as PBKDF2 hashes. Sessions last 7 days and use a secure, HttpOnly cookie.
+- Forgotten master password: if no other master admin can reset it, delete the row in the D1 `users` table (Cloudflare dashboard > D1 > orientation-portal > Console: `DELETE FROM users;`) and open `/staff.html` to create a new master admin.
+
+### API keys in the portal
+Settings > **API keys** (master admin) stores the Microsoft 365, Teams, Power Automate and **AI tool keys (Anthropic Claude, OpenAI, Gemini)**, plus any other API key you add by name. Keys are never shown again in full. If the same name is also set as a Cloudflare variable, the Cloudflare value is used.
 
 ---
 
@@ -29,7 +41,7 @@ The portal is a **Cloudflare Worker with static assets** and a **D1 database**. 
    - **Root directory**: leave empty if `wrangler.toml` is at the top of the repo. If the repo has a `portal` folder at the top, enter `portal`.
    - **Build command**: leave empty
    - **Deploy command**: `npx wrangler deploy`
-4. Deploy. Your link is shown on the Worker's page, for example `https://orientation-portal.<your-subdomain>.workers.dev`. Students use that link, and staff add `/staff.html`.
+4. Deploy. Your link is shown on the Worker's page, for example `https://sit-orientation.<your-subdomain>.workers.dev`. Students use that link, and staff add `/staff.html`.
 
 Every push to the repo redeploys automatically.
 
@@ -49,7 +61,7 @@ Log in to Cloudflare in the browser window that opens. The script deploys the po
 
 ## 2. Connect Outlook, Teams and SharePoint
 
-All settings are **environment variables**. Add them under the Worker's **Settings > Variables and Secrets** (choose *Encrypt* for secrets), then redeploy. Staff > Settings > Integration status shows what is connected.
+Enter these in **Staff > Settings > API keys** (easiest), or as variables under the Worker's **Settings > Variables and Secrets** (choose *Encrypt* for secrets). Staff > Settings > Integration status shows what is connected.
 
 | Variable | What it does |
 |---|---|
@@ -109,7 +121,7 @@ Use **Test** on that page to try it. Staff tick "Mark as typed" so the student l
 
 ## 4. Everyday setup (no code)
 Everything below is in **Staff > Settings**:
-- **PTR form**: paste your PTR link (Zoho or Microsoft Forms), or edit the questions of the built-in form. If you send the PTR document, it can be turned into these fields.
+- **PTR form**: the built-in Pre-Training Review Form is used by default. You can switch to an external link (Zoho or Microsoft Forms) instead.
 - **Videos & audio**: the two orientation video links (YouTube, Vimeo, Google Drive or .mp4 play inside the portal; SharePoint/Stream links open in a new tab), and the LLND listening audio.
 - **Courses**: add or rename courses. ICT60220 is listed with no LLND form yet.
 - **Notifications**: the Indian team's email addresses, and which forms are sent.
@@ -120,10 +132,17 @@ The LLND forms and the Word templates are generated from the original `.docx` fi
 pip install python-docx
 python3 tools/build_llnd.py path/to/folder-with-LLND-docx public/llnd
 ```
-The file name must start with the course code and include "level N", for example `ICT60220_LLND_AQF_level_6_Student_Guide.docx`. This rebuilds `public/llnd/forms.json` and `public/llnd/templates/*.docx`. Redeploy afterwards and add the course in Settings. To change the attendance declaration wording, edit `public/declaration/declaration.json` and run `python3 tools/build_declaration.py`.
+The file name must start with the course code and include "level N", for example `ICT60220_LLND_AQF_level_6_Student_Guide.docx`. This rebuilds `public/llnd/forms.json` and `public/llnd/templates/*.docx`. Then rebuild the PDF templates (needs LibreOffice, pdfplumber and the Carlito font):
+```bash
+python3 tools/build_pdf_templates.py public/llnd/templates public/llnd/pdf public/llnd/forms.json
+```
+Redeploy afterwards and add the course in Settings.
+
+- **Declaration wording or version**: edit `public/declaration/declaration.json`, then run `python3 tools/build_declaration.py` and `python3 tools/build_pdf_templates.py public/declaration public/declaration`.
+- **New PTR version**: `python3 tools/build_ptr.py "completed PTR.docx" public/ptr/template.docx`, then `python3 tools/build_pdf_templates.py public/ptr public/ptr`. All values in the completed form are removed; the header and footer are kept.
 
 ## 6. Good to know
-- **No logins** (as requested): anyone who has the portal address can open the staff pages and student data. To restrict staff pages to people in your organisation later without changing any code, add **Cloudflare Zero Trust > Access** for the paths `/staff*` and `/api/staff/*` with your Microsoft 365 email domain. The free plan covers up to 50 users. Leave `/` and `/api/public/*` open for students.
+- The student pages need no login. Staff pages and all student data need a staff login.
 - Uploaded files (digital literacy tasks) can be up to 1.8 MB each. Large photos are shrunk automatically.
 - Student progress is saved in the browser, so a student can close the page and continue on the same device.
 - If you have many students at once and see "exceeded CPU" errors, switch to the Workers Paid plan ($5/month).
@@ -136,10 +155,14 @@ public/                  static site (served as-is, no build step)
   assets/                CSS + JS
   llnd/forms.json        LLND questions (generated)
   llnd/templates/*.docx  original LLND documents with answer placeholders (generated)
-  declaration/           attendance & extension declaration text + Word template
+  llnd/pdf/              each LLND rendered page for page + where every answer box sits
+  ptr/                   PTR form (form.json), Word template and PDF template
+  declaration/           declaration text, letterhead Word template and PDF template
+  assets/pdf-fill.js     writes answers onto the PDF templates (in the browser)
+  assets/img/            institute logo, emblem and letterhead
 src/worker.js            Worker entry: serves public/ and routes /api/* to the API
 functions/api/[[path]].js   API (D1 storage, document filling, PDF, email, Teams)
-functions/_lib/          docx filler, Microsoft Graph, Teams/Flow, default settings
+functions/_lib/          docx filler, logins + API keys, Microsoft Graph, Teams/Flow, default settings
 schema.sql               database tables
 tools/                   scripts that build the LLND forms and templates from .docx files
 ```
