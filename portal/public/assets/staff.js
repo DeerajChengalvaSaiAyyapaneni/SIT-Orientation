@@ -32,7 +32,7 @@ function loginView(setup) {
     <p class="muted small">${setup ? 'This is the first sign in. The master admin can add staff logins, change settings and add API keys.' : 'Orientation portal staff area'}</p>
     <form id="lf" novalidate>
       ${setup ? '<label class="field"><span>Your name</span><input type="text" name="name" autocomplete="name" required></label>' : ''}
-      <label class="field"><span>Email</span><input type="email" name="email" autocomplete="username" required></label>
+      <label class="field"><span>${setup ? 'Email' : 'Email or name'}</span><input type="${setup ? 'email' : 'text'}" name="email" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required></label>
       <label class="field"><span>Password</span><input type="password" name="password" autocomplete="${setup ? 'new-password' : 'current-password'}" required></label>
       ${setup ? '<label class="field"><span>Confirm password</span><input type="password" name="confirm" autocomplete="new-password" required></label><p class="muted small">At least 10 characters, with letters and numbers.</p>' : ''}
       <button class="btn lg" style="width:100%" id="lgo">${setup ? 'Create account and sign in' : 'Sign in'}</button>
@@ -60,14 +60,24 @@ function route() {
   const qs = new URLSearchParams(query);
   $$('#nav a[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === (parts[0] === 'student' || parts[0] === 'submission' ? 'students' : parts[0] || '')));
   window.scrollTo(0, 0);
-  const views = { '': dashboard, students: studentsView, student: studentView, submission: submissionView, timetables: timetablesView, dates: datesView, reports: reportsView, settings: settingsView, 'print-timetable': printTimetableView, 'print-plan': printPlanView };
+  const views = { media: mediaView, '': dashboard, students: studentsView, student: studentView, submission: submissionView, timetables: timetablesView, dates: datesView, reports: reportsView, settings: settingsView, 'print-timetable': printTimetableView, 'print-plan': printPlanView };
   const fn = views[parts[0] || ''] || dashboard;
+  // keep the dashboard and student list up to date while students work in their portal
+  clearInterval(window.__live);
+  if (['', 'students'].includes(parts[0] || '')) {
+    window.__live = setInterval(() => {
+      if (document.visibilityState === 'visible' && !document.activeElement?.matches('input, select, textarea') && !$('#app .card h2')?.textContent.includes('Add student')) {
+        Promise.resolve(fn(parts.slice(1), qs)).catch(() => {});
+      }
+    }, 30000);
+  }
   app.innerHTML = '<div class="empty"><span class="spinner dark"></span></div>';
   Promise.resolve(fn(parts.slice(1), qs)).catch((e) => { if (e.message === 'login-required') return loginView(false); app.innerHTML = `<div class="card"><h2>Something went wrong</h2><p class="muted">${esc(e.message)}</p></div>`; });
 }
 
+const codeBadge = (s) => (s.access_code ? `<span class="badge brand" title="Student portal access code">${s.access_code.slice(0, 4)}-${s.access_code.slice(4)}</span>` : '<span class="badge warn">No code</span>');
 const progressBadges = (p = {}) => {
-  const items = [['ptr', 'PTR'], ['llnd', 'LLND'], ['declaration', 'Declaration']];
+  const items = [['details', 'Details'], ['ptr', 'PTR'], ['llnd', 'LLND'], ['declaration', 'Declaration']];
   const vids = Object.keys(p).filter((k) => /^video\d/.test(k)).length;
   return items.map(([k, l]) => `<span class="badge ${p[k] ? 'ok' : ''}">${p[k] ? '&#10003; ' : ''}${l}</span>`).join(' ') + ` <span class="badge ${vids >= (settings.videos?.length || 2) ? 'ok' : ''}">Videos ${vids}/${settings.videos?.length || 2}</span>`;
 };
@@ -147,7 +157,7 @@ async function dashboard() {
     </div>
     <div class="grid g2">
       <div class="card"><div class="card-head"><h3>Recent orientations</h3><a href="#/students" class="small">All students</a></div>
-        ${d.recent.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Student</th><th>Course</th><th>Progress</th></tr></thead><tbody>${d.recent.map((s) => `<tr class="click" data-href="#/student/${s.id}"><td><b>${esc(s.first_name)} ${esc(s.last_name)}</b><div class="small muted">${fmtDate(s.orientation_date)}</div></td><td>${esc(s.course_code || '')}</td><td>${progressBadges(s.progress)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty small">No students yet. Open the student portal to start an orientation.</div>'}
+        ${d.recent.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Student</th><th>Course</th><th>Progress</th></tr></thead><tbody>${d.recent.map((s) => `<tr class="click" data-href="#/student/${s.id}"><td><b>${esc(s.first_name)} ${esc(s.last_name)}</b><div class="small muted">${fmtDate(s.orientation_date)}</div></td><td>${esc(s.course_code || '')}</td><td>${progressBadges(s.progress)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty small">No students yet. Add a student to create their access code.</div>'}
       </div>
       <div class="card"><h3>Latest activity</h3>
         ${d.activity.length ? `<ul class="list-plain">${d.activity.map((a) => `<li class="small"><span class="muted" style="min-width:130px">${fmtDateTime(a.at)}</span><span>${a.first_name ? `<a href="#/student/${a.student_id}">${esc(a.first_name)} ${esc(a.last_name)}</a>: ` : ''}${esc(a.action)}</span></li>`).join('')}</ul>` : '<div class="empty small">No activity yet.</div>'}
@@ -177,7 +187,7 @@ async function studentsView(_, qs) {
     </div><div class="inline"><button class="btn secondary">Apply filters</button><a href="#/students" class="btn ghost">Clear</a><span class="space"></span>
       <a class="btn secondary" href="/api/staff/reports/students?${new URLSearchParams({ ...(f.from && { from: f.from }), ...(f.to && { to: f.to }), ...(f.course && { course: f.course }) })}">Export CSV</a></div></form>
     <div class="card" style="padding:0">${list.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Student</th><th>Contact</th><th>Course</th><th>Orientation</th><th>Progress</th></tr></thead><tbody>
-      ${list.map((s) => `<tr class="click" data-href="#/student/${s.id}"><td><b>${esc(s.first_name)} ${esc(s.last_name)}</b><div class="small muted">${esc(s.student_number || '')}</div></td><td class="small">${esc(s.email || '')}<br>${esc(s.phone || '')}</td><td>${esc(s.course_code || '')}<div class="small muted">${esc(s.course_name || '')}</div></td><td>${fmtDate(s.orientation_date)}</td><td>${progressBadges(s.progress)}</td></tr>`).join('')}
+      ${list.map((s) => `<tr class="click" data-href="#/student/${s.id}"><td><b>${esc(s.first_name)} ${esc(s.last_name)}</b><div class="small muted">${esc(s.student_number || '')}</div></td><td class="small">${esc(s.email || '')}<br>${esc(s.phone || '')}</td><td>${esc(s.course_code || '')}<div class="small muted">${esc(s.course_name || '')}</div></td><td>${fmtDate(s.orientation_date)}<div style="margin-top:4px">${codeBadge(s)}</div></td><td>${progressBadges(s.progress)}</td></tr>`).join('')}
     </tbody></table></div>` : '<div class="empty">No students match.</div>'}</div>`;
   bindRowLinks();
   $('#filters').onsubmit = (e) => { e.preventDefault(); const p = new URLSearchParams([...new FormData(e.target)].filter(([, v]) => v)); location.hash = `#/students?${p}`; };
@@ -188,14 +198,16 @@ async function studentsView(_, qs) {
 function addStudentDialog() {
   const box = document.createElement('div');
   box.className = 'card';
-  box.innerHTML = `<h2>Add student</h2>${studentFormFields({ orientation_date: today() })}<div class="row-actions"><button class="btn secondary" id="cx">Cancel</button><button class="btn" id="sv">Save</button></div>`;
+  box.innerHTML = `<h2>Add student</h2><p class="muted small">Add the student, then give them the access code so they can open the student portal.</p>${studentFormFields({})}
+    <label class="choice selected"><input type="checkbox" id="gcode" checked><span>Create a student portal access code (valid for 30 days)</span></label><div class="row-actions"><button class="btn secondary" id="cx">Cancel</button><button class="btn" id="sv">Save</button></div>`;
   app.prepend(box);
   box.scrollIntoView();
   $('#cx', box).onclick = () => box.remove();
   $('#sv', box).onclick = async () => {
     const data = readStudentForm(box);
     if (!data.first_name || !data.last_name) return toast('First and last name are required', true);
-    const { id } = await api('staff/students', { method: 'POST', body: data });
+    const { id, access_code: code } = await api('staff/students', { method: 'POST', body: { ...data, generate_code: $('#gcode', box).checked, code_days: 30 } });
+    if (code) toast(`Student added. Access code: ${code}`);
     location.hash = `#/student/${id}`;
   };
 }
@@ -230,15 +242,42 @@ async function studentView([id], qs) {
   ({ overview: tabOverview, documents: tabDocuments, enrolment: tabEnrolment, payments: tabPayments, dates: tabDates, activity: tabActivity })[tab]?.(el, s);
 }
 
+const fmtCode = (c) => (c ? `${c.slice(0, 4)}-${c.slice(4)}` : '');
+function codeCard(s) {
+  const expired = s.code_expires && s.code_expires < new Date().toISOString().replace('T', ' ').slice(0, 19);
+  const portal = `${location.origin}/`;
+  return `<div class="card code-box"><div class="card-head"><div><h3 style="margin:0">Student portal access code</h3>
+      <p class="muted small" style="margin:4px 0 0">Give this code to the student. They open <b>${esc(portal)}</b> and enter it to start their orientation. Everything they submit appears here.</p></div></div>
+    ${s.access_code ? `<div class="code-show"><span class="code-big" id="codeval">${esc(fmtCode(s.access_code))}</span>
+        <div class="small">${expired ? '<span class="badge err">Expired</span>' : '<span class="badge ok">Active</span>'} Valid until ${esc(fmtDateTime(s.code_expires))}${s.code_last_used ? ` · last used ${esc(fmtDateTime(s.code_last_used))}` : ' · not used yet'}</div></div>
+      <div class="inline"><button class="btn small" id="ccopy">Copy code</button><button class="btn small secondary" id="cmsg">Copy message for the student</button>
+        <button class="btn small secondary" id="cnew">New code</button><button class="btn small ghost" id="crev">Revoke</button></div>`
+    : `<div class="inline"><label class="inline small">Valid for <select id="cdays"><option>7</option><option>14</option><option selected>30</option><option>60</option><option>90</option></select> days</label><button class="btn" id="cnew">Generate access code</button></div>`}
+  </div>`;
+}
+function bindCodeCard(s) {
+  const portal = `${location.origin}/`;
+  const copy = (t, msg) => navigator.clipboard.writeText(t).then(() => toast(msg)).catch(() => prompt('Copy this:', t));
+  $('#ccopy') && ($('#ccopy').onclick = () => copy(fmtCode(s.access_code), 'Code copied'));
+  $('#cmsg') && ($('#cmsg').onclick = () => copy(`Hi ${s.first_name}, welcome to ${settings.orgName}! Please complete your orientation online.\n1. Open ${portal}\n2. Enter your access code: ${fmtCode(s.access_code)}\nThe code is valid until ${fmtDateTime(s.code_expires)}.`, 'Message copied. Paste it into an email or SMS.'));
+  $('#cnew').onclick = async () => {
+    if (s.access_code && !confirm('Create a new code? The old code will stop working.')) return;
+    const r = await api(`staff/students/${s.id}/code`, { method: 'POST', body: { days: $('#cdays')?.value || 30 } });
+    toast(`Access code ${r.access_code} created`); route();
+  };
+  $('#crev') && ($('#crev').onclick = async () => { if (!confirm('Revoke this code? The student will not be able to open the portal until you create a new one.')) return; await api(`staff/students/${s.id}/code`, { method: 'DELETE' }); toast('Code revoked'); route(); });
+}
+
 function tabOverview(el, s) {
   const ptr = s.submissions.filter((x) => x.kind === 'ptr').at(-1);
-  el.innerHTML = `
+  el.innerHTML = `${codeCard(s)}
     ${ptr ? `<div class="card"><div class="card-head"><h3>LMS handover</h3>${ptr.handover_at ? `<span class="badge ok">Typed ${fmtDateTime(ptr.handover_at)}</span>` : '<span class="badge warn">Not typed yet</span>'}</div>
       <div class="notice">${esc(s.handover.message)}</div>
       <div class="inline"><button class="btn teams-btn" id="ho">Type message in LMS handover group</button>${!ptr.handover_at ? '<button class="btn secondary" id="hodone">Mark as typed</button>' : ''}
       ${!teamsHandoverLink(s.handover) ? '<span class="small muted">Set the LMS handover chat in <a href="#/settings?tab=handover">Settings</a> so Teams opens automatically.</span>' : ''}</div></div>` : ''}
     <div class="card"><h3>Student details</h3>${studentFormFields(s)}
       <div class="row-actions"><button class="btn danger" id="del">Delete student</button><span class="space"></span><button class="btn" id="sv">Save details</button></div></div>`;
+  bindCodeCard(s);
   $('#sv').onclick = async () => { await api(`staff/students/${s.id}`, { method: 'PUT', body: readStudentForm(el) }); toast('Saved'); route(); };
   $('#del').onclick = async () => { if (!confirm(`Delete ${s.first_name} ${s.last_name} and all their forms, plans and dates? This cannot be undone.`)) return; await api(`staff/students/${s.id}`, { method: 'DELETE' }); location.hash = '#/students'; };
   if (ptr) {
@@ -476,6 +515,59 @@ async function ptrView(sub, head) {
   $('#saveSend').onclick = async () => { await api(`staff/submissions/${id}/marking`, { method: 'PUT', body: { ...collect(), resend: true } }); toast('Saved. Sending updated copy to the team.'); setTimeout(route, 2500); };
 }
 
+// ------------------------------------------------------------------ media library (audio + video stored in the portal)
+const fmtSize = (n) => (n > 1e9 ? `${(n / 1e9).toFixed(2)} GB` : `${(n / 1e6).toFixed(1)} MB`);
+async function uploadMedia(file, title, onProgress) {
+  const info = await api('staff/media', { method: 'POST', body: { title, filename: file.name, mime: file.type || (/\.mp3$/i.test(file.name) ? 'audio/mpeg' : 'video/mp4'), size: file.size } });
+  let done = 0;
+  const putChunk = async (n) => {
+    const blob = file.slice(n * info.chunkSize, Math.min(file.size, (n + 1) * info.chunkSize));
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const r = await fetch(`/api/staff/media/${info.id}/chunk/${n}`, { method: 'PUT', body: blob });
+      if (r.ok) { done++; onProgress(done / info.chunks); return; }
+      if (r.status < 500 && r.status !== 429) throw new Error((await r.json().catch(() => ({}))).error || `Upload failed (${r.status})`);
+      await new Promise((res) => setTimeout(res, 1500 * (attempt + 1)));
+    }
+    throw new Error('Upload failed. Check your connection and try again.');
+  };
+  const queue = Array.from({ length: info.chunks }, (_, n) => n);
+  await Promise.all(Array.from({ length: 3 }, async () => { while (queue.length) await putChunk(queue.shift()); }));
+  return api(`staff/media/${info.id}/complete`, { method: 'POST' });
+}
+let mediaCache = null;
+async function mediaList(force) { if (!mediaCache || force) mediaCache = await api('staff/media'); return mediaCache; }
+
+async function mediaView() {
+  const m = await mediaList(true);
+  const items = m.items.filter((x) => x.status === 'ready');
+  app.innerHTML = `<div class="card-head"><h1>Audio &amp; video</h1></div>
+    <div class="card"><h3 style="margin-top:0">Upload</h3>
+      <p class="muted small">Videos and audio are stored in the portal and play inside the student portal (no links or new tabs). Orientation videos can't be skipped or fast-forwarded by students.
+        Use MP4 (H.264) for video and MP3 for audio. Maximum ${fmtSize(m.maxBytes)} per file${m.storage === 'd1' ? ' (database storage; turn on Cloudflare R2 for bigger files, see README)' : ' (Cloudflare R2 storage)'}.</p>
+      <div class="grid g2"><label class="field"><span>Title</span><input type="text" id="mt" placeholder="e.g. Welcome to Stanford Institute"></label>
+      <label class="field"><span>File</span><input type="file" id="mf" accept="video/mp4,video/webm,video/quicktime,audio/mpeg,audio/mp4,audio/wav,audio/x-m4a,.mp3,.m4a,.wav,.mp4,.webm,.mov"></label></div>
+      <div id="mprog" class="hidden"><div class="lms-progress"><div class="bar"><span id="mbar" style="width:0%"></span></div><b id="mpct">0%</b></div><p class="muted small">Keep this page open until the upload finishes.</p></div>
+      <div class="row-actions" style="justify-content:flex-start"><button class="btn" id="mup">Upload</button></div></div>
+    <div class="card" style="padding:0">${items.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Title</th><th>Type</th><th>Size</th><th>Uploaded</th><th>Preview</th><th></th></tr></thead><tbody>
+      ${items.map((x) => `<tr><td><input type="text" value="${esc(x.title)}" data-mt="${x.id}"></td><td>${x.kind === 'video' ? 'Video' : 'Audio'}</td><td class="small">${fmtSize(x.size)}</td>
+        <td class="small">${fmtDateTime(x.created_at)}<div class="muted">${esc(x.created_by || '')}</div></td>
+        <td>${x.kind === 'video' ? `<video src="/api/public/media/${x.id}" preload="none" controls style="width:220px;border-radius:8px;background:#000"></video>` : `<audio src="/api/public/media/${x.id}" preload="none" controls style="width:220px"></audio>`}</td>
+        <td style="white-space:nowrap"><button class="btn small ghost" data-mdel="${x.id}">Delete</button></td></tr>`).join('')}</tbody></table></div>`
+      : '<div class="empty">No audio or video uploaded yet.</div>'}</div>
+    <p class="muted small">After uploading, choose the videos in <a href="#/settings?tab=videos">Settings &gt; Videos &amp; audio</a>.</p>`;
+  $('#mup').onclick = async () => {
+    const f = $('#mf').files[0];
+    if (!f) return toast('Choose a file first', true);
+    $('#mup').disabled = true; $('#mprog').classList.remove('hidden');
+    try {
+      await uploadMedia(f, $('#mt').value.trim() || f.name.replace(/\.[^.]+$/, ''), (r) => { $('#mbar').style.width = `${Math.round(r * 100)}%`; $('#mpct').textContent = `${Math.round(r * 100)}%`; });
+      toast('Uploaded'); mediaCache = null; route();
+    } catch (e) { toast(e.message, true); $('#mup').disabled = false; }
+  };
+  $$('[data-mt]').forEach((i) => { i.onchange = async () => { await api(`staff/media/${i.dataset.mt}`, { method: 'PUT', body: { title: i.value } }); toast('Title saved'); mediaCache = null; }; });
+  $$('[data-mdel]').forEach((b) => { b.onclick = async () => { if (!confirm('Delete this file? Students will no longer see it.')) return; await api(`staff/media/${b.dataset.mdel}`, { method: 'DELETE' }); mediaCache = null; route(); }; });
+}
+
 // ------------------------------------------------------------------ printable timetable / payment plan
 const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 function docHeader(title) {
@@ -678,19 +770,42 @@ async function settingsView(_, qs) {
   }
 
   if (tab === 'videos') {
-    el.innerHTML = `<h3>Orientation videos</h3><p class="muted small">YouTube, Vimeo, Google Drive or .mp4 links play inside the portal. SharePoint / Stream links open in a new tab.</p><div id="vl"></div><button class="btn small ghost" id="addv">+ Add video</button>
-      <h3 style="margin-top:20px">LLND listening audio</h3><p class="muted small">Link to the audio recording for the Oral Communication listening questions (.mp3 plays in the portal; other links open in a new tab). Leave blank if the trainer plays it in class.</p>
-      <label class="field"><span>Default audio (all courses)</span><input type="url" id="au_default" value="${esc(s.listeningAudio?.default || '')}"></label>
-      <details><summary class="small">Different audio for a specific course</summary>${forms.map((f) => `<label class="field"><span>${f.code}</span><input type="url" data-au="${f.code}" value="${esc(s.listeningAudio?.[f.code] || '')}"></label>`).join('')}</details>${saveBtn}`;
+    const lib = (await mediaList(true)).items.filter((x) => x.status === 'ready');
+    const vids = lib.filter((x) => x.kind === 'video'), auds = lib.filter((x) => x.kind === 'audio');
+    const mediaUrl = (id) => `/api/public/media/${id}`;
+    const opt = (list, cur) => `<option value="">Choose…</option>${list.map((x) => `<option value="${mediaUrl(x.id)}" ${cur === mediaUrl(x.id) ? 'selected' : ''}>${esc(x.title)}</option>`).join('')}`;
+    const isLib = (u) => /^\/api\/public\/media\//.test(u || '');
+    const audioField = (key, label, cur) => `<div class="grid g2" style="align-items:end"><label class="field"><span>${label}</span><select data-aus="${key}">${opt(auds, cur)}<option value="__link" ${cur && !isLib(cur) ? 'selected' : ''}>Use a link instead</option></select></label>
+      <label class="field ${cur && !isLib(cur) ? '' : 'hidden'}" data-aulw="${key}"><span>Audio link</span><input type="url" data-aul="${key}" value="${cur && !isLib(cur) ? esc(cur) : ''}"></label></div>`;
+    el.innerHTML = `<h3>Orientation videos</h3>
+      <p class="muted small">Upload videos in <a href="#/media">Audio &amp; video</a>, then choose them here. Uploaded videos and YouTube videos can't be skipped or fast-forwarded by students. ${vids.length ? '' : '<b>No videos uploaded yet.</b>'}</p>
+      <div id="vl"></div><button class="btn small ghost" id="addv">+ Add video</button>
+      <h3 style="margin-top:22px">LLND listening audio</h3><p class="muted small">Plays inside the LLND Oral Communication section. Leave empty if the trainer plays it in class.</p>
+      ${audioField('default', 'Default audio (all courses)', s.listeningAudio?.default || '')}
+      <details><summary class="small">Different audio for a specific course</summary>${forms.map((f) => audioField(f.code, f.code, s.listeningAudio?.[f.code] || '')).join('')}</details>${saveBtn}`;
     const draw = () => {
-      $('#vl').innerHTML = s.videos.map((v, i) => `<div class="card flat"><div class="grid g2"><label class="field"><span>Title</span><input type="text" data-v="${i}" data-k="title" value="${esc(v.title)}"></label><label class="field"><span>Video link</span><input type="url" data-v="${i}" data-k="url" value="${esc(v.url)}"></label></div>
-        <label class="field"><span>Description</span><input type="text" data-v="${i}" data-k="description" value="${esc(v.description || '')}"></label><button class="btn small danger" data-vrm="${i}">Remove</button></div>`).join('');
-      $$('[data-v]').forEach((e) => e.onchange = () => { s.videos[e.dataset.v][e.dataset.k] = e.value.trim(); });
-      $$('[data-vrm]').forEach((b) => b.onclick = () => { s.videos.splice(Number(b.dataset.vrm), 1); draw(); });
+      $('#vl').innerHTML = s.videos.map((v, i) => {
+        const lib1 = isLib(v.url) || !v.url;
+        return `<div class="card flat"><div class="grid g2"><label class="field"><span>Title</span><input type="text" data-v="${i}" data-k="title" value="${esc(v.title)}"></label>
+          <label class="field"><span>Video</span><select data-vs="${i}">${opt(vids, v.url)}<option value="__yt" ${!lib1 ? 'selected' : ''}>YouTube link</option></select></label></div>
+          <label class="field ${lib1 ? 'hidden' : ''}" data-vyw="${i}"><span>YouTube link</span><input type="url" data-v="${i}" data-k="url" value="${lib1 ? '' : esc(v.url)}" placeholder="https://www.youtube.com/watch?v=..."></label>
+          <label class="field"><span>Description</span><input type="text" data-v="${i}" data-k="description" value="${esc(v.description || '')}"></label>
+          <div class="inline"><button class="btn small ghost" data-vup="${i}">&uarr; Move up</button><button class="btn small danger" data-vrm="${i}">Remove</button></div></div>`;
+      }).join('');
+      $$('[data-v]').forEach((e) => { e.onchange = () => { s.videos[e.dataset.v][e.dataset.k] = e.value.trim(); }; });
+      $$('[data-vs]').forEach((e) => { e.onchange = () => { const i = e.dataset.vs; const yt = e.value === '__yt'; $(`[data-vyw="${i}"]`).classList.toggle('hidden', !yt); s.videos[i].url = yt ? '' : e.value; if (!s.videos[i].title && !yt) s.videos[i].title = e.selectedOptions[0].textContent; draw(); if (yt) $(`[data-vyw="${i}"]`).classList.remove('hidden'); }; });
+      $$('[data-vrm]').forEach((b) => { b.onclick = () => { s.videos.splice(Number(b.dataset.vrm), 1); draw(); }; });
+      $$('[data-vup]').forEach((b) => { b.onclick = () => { const i = Number(b.dataset.vup); if (i > 0) { [s.videos[i - 1], s.videos[i]] = [s.videos[i], s.videos[i - 1]]; draw(); } }; });
     };
     draw();
+    $$('[data-aus]').forEach((e) => { e.onchange = () => $(`[data-aulw="${e.dataset.aus}"]`).classList.toggle('hidden', e.value !== '__link'); });
     $('#addv').onclick = () => { s.videos.push({ title: '', url: '', description: '' }); draw(); };
-    saveWith(() => { const la = { default: $('#au_default').value.trim() }; $$('[data-au]').forEach((e) => { if (e.value.trim()) la[e.dataset.au] = e.value.trim(); }); return { videos: s.videos, listeningAudio: la }; });
+    saveWith(() => {
+      const la = {};
+      $$('[data-aus]').forEach((e) => { const k = e.dataset.aus; const v = e.value === '__link' ? $(`[data-aul="${k}"]`).value.trim() : e.value; if (v) la[k] = v; });
+      if (!la.default) la.default = '';
+      return { videos: s.videos.filter((v) => v.title || v.url), listeningAudio: la };
+    });
   }
 
   if (tab === 'handover') {

@@ -13,6 +13,10 @@ CREATE TABLE IF NOT EXISTS students (
   status TEXT DEFAULT 'orientation',
   progress TEXT DEFAULT '{}',
   notes TEXT,
+  access_code TEXT,              -- student portal unlock code (no dash, upper case)
+  code_expires TEXT,
+  code_created_at TEXT,
+  code_last_used TEXT,
   created_at TEXT DEFAULT (datetime('now')),
   updated_at TEXT DEFAULT (datetime('now'))
 );
@@ -123,3 +127,30 @@ CREATE TABLE IF NOT EXISTS secrets (
   updated_by TEXT,
   updated_at TEXT DEFAULT (datetime('now'))
 );
+
+-- Audio and video uploaded in the staff portal, stored in chunks (D1 rows, or R2 objects when the MEDIA bucket is bound)
+CREATE TABLE IF NOT EXISTS media (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,                  -- 'video' | 'audio'
+  title TEXT NOT NULL,
+  filename TEXT, mime TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  chunk_size INTEGER NOT NULL,
+  chunks INTEGER NOT NULL,
+  storage TEXT NOT NULL,               -- 'd1' | 'r2'
+  status TEXT DEFAULT 'uploading',     -- 'uploading' | 'ready'
+  created_by TEXT,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS media_chunks (
+  media_id TEXT NOT NULL,
+  n INTEGER NOT NULL,
+  data BLOB NOT NULL,
+  PRIMARY KEY (media_id, n)
+);
+-- Failed access-code attempts (brute-force protection)
+CREATE TABLE IF NOT EXISTS access_attempts (
+  ip TEXT NOT NULL,
+  at TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_attempts ON access_attempts(ip, at);

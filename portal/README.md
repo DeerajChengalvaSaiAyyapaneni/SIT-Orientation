@@ -16,7 +16,22 @@ Students can go back to any earlier page (Back buttons, or click a finished step
 - Send every submission to the Indian team automatically through **Outlook email** (PDF and Word attached, plus any uploaded files) and/or a **Teams** card with download links.
 - **LMS handover**: when a student submits the PTR, a "Type in Teams" button opens the *LMS handover* chat with the message already typed but **not sent** (see the note below).
 - Keep student records: details, enrolment dates, linked **timetable** (downloadable as PDF or a calendar file), **payment plans** built from the student's request, and **compulsory/key dates**.
+- Staff can sign in with their **email or name** on any computer.
 - Download **CSV reports** (students, submitted forms and LLND levels, PTR answers, payment instalments, key dates).
+
+### Student access codes (separate student and staff portals)
+- **Student portal**: the main address (`/`). Students can only open it with an **access code**.
+- **Staff portal**: `/staff` (staff login).
+- Staff add the student (Students > Add student). The portal creates an 8-character code such as `H788-HNHR`, valid for 30 days. On the student's page you can copy the code, or copy a ready-made message for email or SMS. You can also make a new code (the old one stops working) or revoke it.
+- The student enters the code and sees their orientation home page with modules in order: **Your details > PTR > LLND > Declaration > Orientation videos**. Each module unlocks when the one before it is finished. Each module ends with a completion screen, the progress bar and a **Continue** button.
+- Everything the student submits appears in the staff portal straight away (the dashboard and student list refresh every 30 seconds).
+- Because the code is checked on the server, a student can continue on any device. After 15 wrong codes from one network, there is a 15 minute wait.
+
+### Audio and video in the portal
+- Staff portal > **Audio & video**: upload MP4 videos and MP3 audio. They are stored in the portal and play inside it, with no links or new tabs.
+- Settings > **Videos & audio**: choose the uploaded videos for orientation, and the listening audio for the LLND.
+- Orientation videos work like an LMS. Students can pause and go back, but **can't skip ahead, fast-forward or change the speed**. Their place is saved, and the Finish button unlocks only after every video is watched to the end. YouTube links are locked the same way. Other links can't be locked.
+- Storage: files are kept in the D1 database (up to 300 MB per file, about 500 MB in total on the free plan). For bigger or more videos, turn on **Cloudflare R2** (free up to 10 GB): Cloudflare dashboard > R2 > enable it, then uncomment the `[[r2_buckets]]` lines in `wrangler.toml` and push. New uploads then go to R2 (up to 4 GB each).
 
 ### Staff logins
 - The first person to open `/staff.html` after deploying creates the **master admin** account. Do this straight away.

@@ -1,12 +1,17 @@
-// Student orientation flow: details -> PTR -> LLND -> declaration -> videos -> done.
+// Student portal (LMS style): unlock with the access code from staff, then modules in order:
+// Your details -> PTR -> LLND -> Declaration -> Orientation videos (cannot be skipped or fast-forwarded).
 import { $, $$, esc, api, toast, today, signaturePad, sigHtml, fileToDataUrl, videoEmbed, renderLines, wordCount, openHandover, fmtDate } from './common.js';
 
 const app = $('#app');
-const KEY = 'orientation-v1';
-let config, forms, declaration, ptrForm;
+const KEY = 'sit-student-v2';
+let config, forms, declaration, ptrForm, me = null;
 let state = load();
 const memFiles = {}; // uploads stay in memory (too big for localStorage)
 
+// every call to the student API carries the access code
+const sapi = (path, opts = {}) => api(`public/me${path}`, { ...opts, headers: { 'x-access-code': state.code || '' } })
+  .catch((e) => { if (e.status === 401) { lockOut(e.message); } throw e; });
+function lockOut(msg) { const keep = {}; state = keep; save(); me = null; renderCode(msg); }
 function load() { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch { return {}; } }
 function save() { localStorage.setItem(KEY, JSON.stringify(state)); }
 function reset() { state = {}; save(); }
@@ -41,92 +46,166 @@ async function init() {
   bindChoiceStyles(app);
   // stepper: jump back to any step already reached
   app.addEventListener('click', (e) => {
-    const b = e.target.closest('[data-go]');
-    if (!b) return;
-    e.preventDefault();
-    go(b.dataset.go);
+    if (e.target.closest('[data-home]')) { e.preventDefault(); go('home'); }
   });
   app.addEventListener('input', (e) => { if (state.step === 'llnd' && e.target.tagName === 'TEXTAREA') onAnswer(e.target); });
   app.addEventListener('change', (e) => {
     if (state.step === 'llnd' && e.target.tagName !== 'TEXTAREA') onAnswer(e.target);
-    const i = e.target.dataset.watch;
-    if (i == null) return;
-    state.videos[i] = e.target.checked; save();
-    if (e.target.checked) api(`public/students/${state.studentId}/progress`, { method: 'POST', body: { key: `video${Number(i) + 1}` } }).catch(() => {});
   });
+  if (!state.code) return renderCode();
+  try { await refreshMe(); } catch { return; }
   route();
 }
+async function refreshMe() {
+  me = await sapi('');
+  if (state.studentId && state.studentId !== me.id) { state = { code: state.code }; }
+  state.studentId = me.id;
+  state.course = me.course_code;
+  state.details = { ...(state.details || {}), ...Object.fromEntries(Object.entries(me).filter(([k]) => k !== 'progress')) };
+  save();
+}
+
+// ------------------------------------------------------------------ access code screen
+function renderCode(msg) {
+  window.scrollTo(0, 0);
+  app.innerHTML = `
+    <section class="hero code-hero">
+      <div class="hero-logo"><img src="/assets/img/logo.png" alt="${esc(config.orgName)}"></div>
+      <h1>Student orientation</h1>
+      <p>Enter the access code you received from our staff to open your orientation.</p>
+    </section>
+    <form class="card code-card" id="cf" novalidate>
+      <h2>Enter your access code</h2>
+      ${msg ? `<div class="notice err">${esc(msg)}</div>` : ''}
+      <label class="field"><span>Access code</span><input type="text" id="code" class="code-input" placeholder="XXXX-XXXX" maxlength="9" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" autofocus></label>
+      <button class="btn lg" id="go" style="width:100%">Open my orientation</button>
+      <p class="muted small" style="margin-top:12px">Don't have a code? Please ask the staff member at reception or your trainer.</p>
+    </form>`;
+  const inp = $('#code');
+  inp.addEventListener('input', () => { const v = inp.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8); inp.value = v.length > 4 ? `${v.slice(0, 4)}-${v.slice(4)}` : v; });
+  $('#cf').onsubmit = async (e) => {
+    e.preventDefault();
+    const code = inp.value.replace(/[^A-Z0-9]/gi, '').toUpperCase();
+    if (code.length !== 8) { inp.classList.add('invalid'); return toast('The code has 8 letters and numbers', true); }
+    $('#go').disabled = true;
+    try {
+      await api('public/access', { method: 'POST', body: { code } });
+      if (state.code !== code) state = {};
+      state.code = code; save();
+      await refreshMe();
+      go('home');
+    } catch (err) { toast(err.message, true); $('#go').disabled = false; }
+  };
+}
+
+// ------------------------------------------------------------------ modules
+const MODULE_INFO = {
+  details: { title: 'Your details', desc: 'Check your name, contact details and course', icon: '&#128100;' },
+  ptr: { title: 'Pre-Training Review', desc: 'The Pre-Training Review Form (about 10 minutes)', icon: '&#128203;' },
+  llnd: { title: 'LLND assessment', desc: 'Reading, writing, numeracy, digital literacy and oral communication', icon: '&#9998;' },
+  declaration: { title: 'Declaration', desc: 'Attendance and assessment extension conditions', icon: '&#9997;' },
+  videos: { title: 'Orientation videos', desc: 'Watch each video to the end', icon: '&#9654;' },
+};
+const modules = () => steps();
+const llndRequired = () => !!form();
+function isDone(k) {
+  const p = me?.progress || {};
+  if (k === 'llnd' && !llndRequired()) return true;
+  if (k === 'videos') return !!p.completed;
+  return !!p[k];
+}
+const isUnlocked = (k) => { const l = modules(); const i = l.indexOf(k); return l.slice(0, i).every(isDone); };
+const pct = () => { const l = modules(); return Math.round((l.filter(isDone).length / l.length) * 100); };
+const progressBar = () => `<div class="lms-progress"><div class="bar"><span style="width:${pct()}%"></span></div><b>${pct()}% complete</b></div>`;
 
 function route() {
   window.scrollTo(0, 0);
-  if (!state.studentId) return state.step === 'details' ? renderDetails() : renderWelcome();
-  const s = state.step || 'ptr';
+  if (!state.code || !me) return renderCode();
+  const s = state.step || 'home';
+  if (s.startsWith('done:')) return renderModuleDone(s.slice(5));
+  if (s !== 'home' && MODULE_INFO[s] && !isUnlocked(s)) return go('home');
   if (s === 'details') return renderDetails();
   if (s === 'ptr') return renderPtr();
   if (s === 'llnd') return renderLlnd();
   if (s === 'declaration') return renderDeclaration();
   if (s === 'videos') return renderVideos();
-  if (s === 'done') return renderDone();
-  return renderWelcome();
+  return renderHome();
 }
-function go(step) {
-  state.step = step;
-  const list = steps();
-  const i = step === 'done' ? list.length : list.indexOf(step);
-  state.reached = Math.max(state.reached || 0, i);
-  save(); route();
+function go(step) { state.step = step; save(); route(); }
+// a module was submitted: refresh progress from the server, then show the completion screen
+async function next() {
+  const k = state.step;
+  try { await refreshMe(); } catch { /* shown */ }
+  go(`done:${k}`);
 }
-function next() {
-  const list = steps();
-  const i = list.indexOf(state.step);
-  go(list[i + 1] || 'done');
-}
-function prev() {
-  const list = steps();
-  const i = list.indexOf(state.step);
-  if (i > 0) go(list[i - 1]);
-}
+function prev() { go('home'); }
 const backBtn = (id = 'back') => `<button type="button" class="btn secondary" id="${id}">&larr; Back</button>`;
 function bindBack(id = 'back') { const b = document.getElementById(id); if (b) b.onclick = prev; }
 
+// header shown on every module page
 function stepper(current) {
-  const list = steps();
-  const ci = current === 'done' ? list.length : list.indexOf(current);
-  const reached = Math.max(state.reached || 0, ci);
-  return `<div class="stepper">${list.map((s, i) => {
-    const can = state.studentId && i <= reached && i !== ci;
-    const done = i < reached || (i < ci);
-    return `<${can ? `a href="#" data-go="${s}" title="Go to ${STEP_META[s].title}"` : 'div'} class="s ${i === ci ? 'current' : done ? 'done' : ''} ${can ? 'link' : ''}"><div class="dot">${done && i !== ci ? '&#10003;' : i + 1}</div>${STEP_META[s].title}</${can ? 'a' : 'div'}>`;
-  }).join('')}</div>`;
+  const l = modules();
+  const i = l.indexOf(current);
+  const info = MODULE_INFO[current] || {};
+  return `<div class="module-head">
+    <a href="#" data-home class="small">&larr; My orientation</a>
+    <div class="module-title"><span class="module-num">Module ${i + 1} of ${l.length}</span><h1>${info.title || ''}</h1></div>
+    ${progressBar()}
+  </div>`;
+}
+
+function renderHome() {
+  const l = modules();
+  const allDone = l.every(isDone);
+  const nextKey = l.find((k) => !isDone(k));
+  app.innerHTML = `
+    <section class="hero home-hero">
+      <div class="hero-row"><div>
+        <h1>Welcome${me.first_name ? `, ${esc(me.first_name)}` : ''}</h1>
+        <p>${esc(me.course_code || '')} ${esc(me.course_name || '')}</p>
+      </div><div class="hero-logo"><img src="/assets/img/logo.png" alt=""></div></div>
+      ${progressBar()}
+    </section>
+    ${allDone ? `<div class="card done-card"><div class="big-tick">&#10003;</div><h2>Orientation complete</h2><p class="muted">Thank you. Your forms have been sent to our team. A staff member will contact you about your timetable and next steps. You can still open any module to review it.</p></div>`
+      : `<div class="card"><div class="card-head"><div><h2 style="margin:0">Your orientation modules</h2><p class="muted small" style="margin:4px 0 0">Complete each module in order. The next module unlocks when you finish the one before it.</p></div>
+        <button class="btn lg" data-open="${nextKey}">${l.filter(isDone).length ? 'Continue' : 'Start'}: ${MODULE_INFO[nextKey].title} &rarr;</button></div></div>`}
+    <div class="modules">${l.map((k, i) => {
+      const done = isDone(k), open = isUnlocked(k), current = k === nextKey;
+      const notReq = k === 'llnd' && !llndRequired();
+      const status = done ? (notReq ? 'Not required' : 'Completed') : current ? 'Up next' : 'Locked';
+      return `<div class="module ${done ? 'done' : current ? 'current' : 'locked'}">
+        <div class="m-icon">${done ? '&#10003;' : open ? MODULE_INFO[k].icon : '&#128274;'}</div>
+        <div class="m-body"><div class="m-num">Module ${i + 1}</div><h3>${MODULE_INFO[k].title}</h3><p class="muted small">${MODULE_INFO[k].desc}</p></div>
+        <div class="m-side"><span class="badge ${done ? 'ok' : current ? 'brand' : ''}">${status}</span>
+        ${open && !notReq ? `<button class="btn small ${done ? 'secondary' : ''}" data-open="${k}">${done ? 'Review' : 'Start'}</button>` : ''}</div></div>`;
+    }).join('')}</div>
+    <p class="muted small" style="text-align:center;margin-top:18px">Not you? <a href="#" id="signout">Use a different access code</a></p>`;
+  $$('[data-open]').forEach((b) => b.onclick = () => go(b.dataset.open));
+  $('#signout').onclick = (e) => { e.preventDefault(); state = {}; save(); me = null; renderCode(); };
+}
+
+function renderModuleDone(k) {
+  const l = modules();
+  const nextKey = l.slice(l.indexOf(k) + 1).find((x) => !isDone(x)) || l.find((x) => !isDone(x));
+  const allDone = l.every(isDone);
+  app.innerHTML = `<div class="card done-card">
+    <div class="big-tick">&#10003;</div>
+    <h2>${MODULE_INFO[k]?.title || 'Module'} completed</h2>
+    <p class="muted">${allDone ? 'You have finished every module of your orientation. Thank you!' : `Next: <b>${MODULE_INFO[nextKey].title}</b>`}</p>
+    ${progressBar()}
+    <div class="row-actions" style="justify-content:center">
+      <button class="btn secondary" data-open="home">My orientation</button>
+      ${allDone ? '' : `<button class="btn lg" data-open="${nextKey}">Continue &rarr;</button>`}
+    </div></div>`;
+  $$('[data-open]').forEach((b) => b.onclick = () => go(b.dataset.open));
 }
 
 // ------------------------------------------------------------------ welcome + details
-function renderWelcome() {
-  const list = steps().slice(1);
-  app.innerHTML = `
-    <section class="hero">
-      <div class="hero-logo"><img src="/assets/img/logo.png" alt="${esc(config.orgName)}"></div>
-      <h1>Welcome to your orientation</h1>
-      <p>${esc(config.welcome)}</p>
-      <div class="steps-list">
-        <div class="it"><b>1. Your details</b><span class="small">Name, contact and course</span></div>
-        ${list.map((s, i) => `<div class="it"><b>${i + 2}. ${STEP_META[s].title}</b><span class="small">${{ ptr: 'Tell us about your study goals', llnd: 'Reading, writing, numeracy, digital and oral', declaration: 'Attendance and extension conditions', videos: 'Watch the orientation videos' }[s]}</span></div>`).join('')}
-      </div>
-    </section>
-    <div class="card">
-      <h2>Ready to begin?</h2>
-      <p class="muted">Your progress is saved on this device, so you can continue if the page is closed.</p>
-      <div class="row-actions" style="justify-content:flex-start"><button class="btn lg" id="start">Start orientation</button></div>
-    </div>`;
-  $('#start').onclick = () => go('details');
-}
-
 function renderDetails() {
   const d = state.details || {};
   app.innerHTML = `${stepper('details')}
     <form class="card" id="f" novalidate>
-      <h2>Your details</h2>
-      <p class="muted">Please enter your details exactly as they appear on your enrolment.</p>
+      <p class="muted">Please check your details. Correct anything that is wrong, then confirm.</p>
       <div class="grid g2">
         <label class="field"><span>First name<b class="req">*</b></span><input type="text" name="first_name" required autocomplete="given-name" value="${esc(d.first_name)}"></label>
         <label class="field"><span>Last name<b class="req">*</b></span><input type="text" name="last_name" required autocomplete="family-name" value="${esc(d.last_name)}"></label>
@@ -142,10 +221,9 @@ function renderDetails() {
         <select name="course_code" required><option value="">Select your course</option>
           ${config.courses.map((c) => `<option value="${esc(c.code)}" ${d.course_code === c.code ? 'selected' : ''}>${esc(c.code)} – ${esc(c.name)}</option>`).join('')}
         </select></label>
-      <div class="row-actions"><button type="button" class="btn secondary" id="back">Back</button><button class="btn" id="go">Continue</button></div>
+      <div class="row-actions"><button type="button" class="btn secondary" id="back">Back</button><button class="btn" id="go">Confirm my details</button></div>
     </form>`;
-  $('#back').onclick = () => { if (state.studentId) return; state.step = null; save(); route(); };
-  if (state.studentId) $('#back').style.visibility = 'hidden';
+  $('#back').onclick = prev;
   $('#f').onsubmit = async (e) => {
     e.preventDefault();
     const f = e.target;
@@ -157,14 +235,10 @@ function renderDetails() {
     data.course_name = c?.name || '';
     $('#go').disabled = true;
     try {
-      if (state.studentId) {
-        await api(`public/students/${state.studentId}`, { method: 'PUT', body: data });
-        if (state.course !== data.course_code) delete state.llnd;
-        Object.assign(state, { details: data, course: data.course_code });
-        return next();
-      }
-      const { id } = await api('public/students', { method: 'POST', body: data });
-      state = { studentId: id, details: data, course: data.course_code, step: 'details', reached: 0 };
+      await sapi('', { method: 'PUT', body: data });
+      if (state.course !== data.course_code) delete state.llnd;
+      Object.assign(state, { details: data, course: data.course_code });
+      save();
       next();
     } catch (err) { toast(err.message, true); $('#go').disabled = false; }
   };
@@ -229,7 +303,7 @@ function renderPtr() {
     if (P.page < pages.length - 1) { P.page++; save(); renderPtr(); window.scrollTo(0, 0); return; }
     $('#go').disabled = true;
     try {
-      const r = await api(`public/students/${state.studentId}/ptr`, { method: 'POST', body: { answers: A, signature: pad.toDataURL() } });
+      const r = await sapi('/ptr', { method: 'POST', body: { answers: A, signature: pad.toDataURL() } });
       state.ptrSigned = true; P.page = 0; save();
       ptrDone(r);
     } catch (err) { toast(err.message, true); $('#go').disabled = false; }
@@ -274,7 +348,7 @@ function renderPtrLegacy() {
     if (!ok) return toast('Please answer all required questions', true);
     $('#go').disabled = true;
     try {
-      const r = await api(`public/students/${state.studentId}/ptr`, { method: 'POST', body: { answers, mode: 'link' } });
+      const r = await sapi('/ptr', { method: 'POST', body: { answers, mode: 'link' } });
       ptrDone(r);
     } catch (err) { toast(err.message, true); $('#go').disabled = false; }
   };
@@ -383,7 +457,7 @@ function renderLlnd() {
       if (key === 'listening') {
         const audio = config.listeningAudio?.[f.code] || config.listeningAudio?.default;
         inner += `<div class="card flat"><b>Listen to the audio and answer the questions.</b>
-          ${audio ? (/\.(mp3|m4a|wav|ogg)(\?|$)/i.test(audio) ? `<audio controls src="${esc(audio)}" style="width:100%;margin-top:10px"></audio>` : `<p style="margin-top:10px"><a class="btn secondary" href="${esc(audio)}" target="_blank" rel="noopener">Play the audio</a></p>`)
+          ${audio ? (/\.(mp3|m4a|wav|ogg)(\?|$)/i.test(audio) || /^\/api\/public\/media\//.test(audio) ? `<audio controls controlslist="nodownload" src="${esc(audio)}" style="width:100%;margin-top:10px"></audio>` : `<p style="margin-top:10px"><a class="btn secondary" href="${esc(audio)}" target="_blank" rel="noopener">Play the audio</a></p>`)
           : '<p class="muted" style="margin:8px 0 0">Your trainer will play the audio recording for you.</p>'}</div>`;
       }
       if (key === 'speaking') {
@@ -512,7 +586,7 @@ async function submitLlnd(f, signature) {
   btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Submitting…';
   const uploads = Object.entries(memFiles).flatMap(([questionId, list]) => list.map((x) => ({ questionId, name: x.name, type: x.type, dataUrl: x.dataUrl })));
   try {
-    await api(`public/students/${state.studentId}/llnd`, { method: 'POST', body: { code: f.code, answers: L.answers, date: L.date, signature, uploads } });
+    await sapi('/llnd', { method: 'POST', body: { code: f.code, answers: L.answers, date: L.date, signature, uploads } });
     state.llndDone = true; L.page = 0; save();
     toast('LLND submitted. Thank you!');
     next();
@@ -548,48 +622,155 @@ function renderDeclaration() {
     if (pad.isEmpty()) return toast('Please sign in the signature box', true);
     $('#go').disabled = true;
     try {
-      await api(`public/students/${state.studentId}/declaration`, { method: 'POST', body: { accepted: true, date: state.declDate, signature: pad.toDataURL() } });
+      await sapi('/declaration', { method: 'POST', body: { accepted: true, date: state.declDate, signature: pad.toDataURL() } });
       toast('Declaration signed'); next();
     } catch (err) { toast(err.message, true); $('#go').disabled = false; }
   };
 }
 
-// ------------------------------------------------------------------ videos
+// ------------------------------------------------------------------ videos (LMS style: cannot be skipped or fast-forwarded)
+const fmtT = (t) => { t = Math.max(0, Math.floor(t || 0)); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; };
+const ytId = (u) => (String(u).match(/(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([\w-]{11})/) || [])[1];
+const isFile = (u) => /^\/api\/public\/media\//.test(u) || /\.(mp4|webm|m4v|mov|ogg)(\?|$)/i.test(u);
+let ytReady = null;
+function loadYt() {
+  if (ytReady) return ytReady;
+  ytReady = new Promise((res) => {
+    window.onYouTubeIframeAPIReady = res;
+    const sc = document.createElement('script');
+    sc.src = 'https://www.youtube.com/iframe_api';
+    document.head.appendChild(sc);
+  });
+  return ytReady;
+}
+
 function renderVideos() {
-  const vids = config.videos || [];
+  const vids = (config.videos || []).filter((v) => v.url);
   state.videos = state.videos || {};
+  state.vpos = state.vpos || {};
+  vids.forEach((_, i) => { if (me.progress[`video${i + 1}`]) state.videos[i] = true; });
+  const watchedAll = () => vids.every((_, i) => state.videos[i]);
   app.innerHTML = `${stepper('videos')}
-    <div class="card"><h2>Orientation videos</h2><p class="muted">Please watch both videos, then tick the box under each one.</p></div>
-    ${vids.map((v, i) => {
-      const em = videoEmbed(v.url);
-      const player = !em ? `<div class="placeholder">Video coming soon. Staff will add the link.</div>`
-        : em.kind === 'iframe' ? `<div class="video-frame"><iframe src="${esc(em.src)}" allow="accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen></iframe></div>`
-        : em.kind === 'video' ? `<div class="video-frame"><video controls src="${esc(em.src)}" data-v="${i}"></video></div>`
-        : `<p><a class="btn secondary" href="${esc(em.src)}" target="_blank" rel="noopener">Open the video</a></p>`;
-      return `<div class="card"><h3>${i + 1}. ${esc(v.title)}</h3>${v.description ? `<p class="muted">${esc(v.description)}</p>` : ''}${player}
-        <label class="choice ${state.videos[i] ? 'selected' : ''}"><input type="checkbox" data-watch="${i}" ${state.videos[i] ? 'checked' : ''} ${!v.url ? '' : ''}><span>I have watched this video</span></label></div>`;
-    }).join('')}
-    <div class="card"><div class="row-actions" style="margin:0">${backBtn()}<span class="space"></span><button class="btn" id="go">Finish orientation</button></div></div>`;
+    <div class="card"><p style="margin:0">Watch each video to the end. You can pause and go back, but you can't skip ahead or change the speed. Your place is saved if you leave and come back.</p></div>
+    ${vids.length ? vids.map((v, i) => {
+      const file = isFile(v.url), yt = ytId(v.url);
+      const media = file ? `<video playsinline preload="metadata" controlslist="nodownload noplaybackrate noremoteplayback" disablepictureinpicture src="${esc(v.url)}"></video>`
+        : yt ? `<div class="yt" id="yt${i}"></div>`
+        : `<iframe src="${esc(videoEmbed(v.url)?.src || v.url)}" allow="autoplay; encrypted-media; fullscreen" allowfullscreen></iframe>`;
+      return `<div class="card"><div class="card-head"><h3>${i + 1}. ${esc(v.title)}</h3><span class="badge ${state.videos[i] ? 'ok' : ''}" data-vbadge="${i}">${state.videos[i] ? '&#10003; Watched' : 'Not watched yet'}</span></div>
+        ${v.description ? `<p class="muted">${esc(v.description)}</p>` : ''}
+        <div class="lms-video" data-v="${i}" data-kind="${file ? 'file' : yt ? 'yt' : 'other'}">
+          <div class="lv-stage">${media}${file || yt ? '<div class="lv-shield"></div>' : ''}</div>
+          ${file || yt ? `<div class="lv-controls"><button type="button" class="lv-play" aria-label="Play">&#9654;</button>
+            <div class="lv-bar" title="You can go back, but not ahead of what you have watched"><span class="lv-watched"></span><span class="lv-pos"></span></div>
+            <span class="lv-time">0:00 / 0:00</span><button type="button" class="lv-fs" aria-label="Full screen">&#x26F6;</button></div>`
+          : `<label class="choice" style="margin-top:10px"><input type="checkbox" data-watch="${i}" ${state.videos[i] ? 'checked' : ''}><span>I have watched this video</span></label>`}
+        </div></div>`;
+    }).join('') : '<div class="card"><div class="placeholder">No videos have been added yet. Please continue.</div></div>'}
+    <div class="card"><div class="row-actions" style="margin:0">${backBtn()}<span class="space"></span><button class="btn" id="go" ${watchedAll() ? '' : 'disabled'}>Finish orientation</button></div>
+    <p class="muted small" id="gohint" style="text-align:right;margin:8px 0 0">${watchedAll() ? '' : 'The Finish button unlocks after you have watched every video.'}</p></div>`;
   bindBack();
-  $$('video[data-v]').forEach((el) => el.addEventListener('ended', () => { const cb = $(`[data-watch="${el.dataset.v}"]`); cb.checked = true; cb.dispatchEvent(new Event('change', { bubbles: true })); }));
+  const markWatched = (i) => {
+    if (state.videos[i]) return;
+    state.videos[i] = true; save();
+    sapi('/progress', { method: 'POST', body: { key: `video${i + 1}` } }).catch(() => {});
+    const bd = $(`[data-vbadge="${i}"]`);
+    if (bd) { bd.className = 'badge ok'; bd.innerHTML = '&#10003; Watched'; }
+    if (watchedAll()) { $('#go').disabled = false; $('#gohint').textContent = ''; toast('All videos watched. You can finish your orientation.'); }
+  };
+  $$('[data-watch]').forEach((cb) => { cb.onchange = () => { if (cb.checked) markWatched(Number(cb.dataset.watch)); }; });
+  $$('.lms-video').forEach((wrap) => {
+    const i = Number(wrap.dataset.v);
+    if (wrap.dataset.kind === 'file') setupPlayer(wrap, i, fileAdapter(wrap.querySelector('video')), markWatched);
+    if (wrap.dataset.kind === 'yt') loadYt().then(() => setupPlayer(wrap, i, ytAdapter(`yt${i}`, ytId(vids[i].url)), markWatched));
+  });
   $('#go').onclick = async () => {
-    const missing = vids.filter((v, i) => v.url && !state.videos[i]);
-    if (missing.length) return toast('Please watch each video and tick the box under it', true);
-    await api(`public/students/${state.studentId}/progress`, { method: 'POST', body: { key: 'completed' } }).catch(() => {});
-    go('done');
+    if (!watchedAll()) return toast('Please watch every video to the end', true);
+    $('#go').disabled = true;
+    try { await sapi('/progress', { method: 'POST', body: { key: 'completed' } }); next(); }
+    catch (e) { toast(e.message, true); $('#go').disabled = false; }
   };
 }
 
-function renderDone() {
-  app.innerHTML = `${stepper('done')}
-    <div class="card" style="text-align:center;padding:40px">
-      <div style="font-size:48px;color:var(--ok)">&#10003;</div>
-      <h2>Orientation complete</h2>
-      <p class="muted">Thank you, ${esc(state.details?.first_name || '')}. Your forms have been sent to our team. A staff member will contact you about your timetable and next steps.</p>
-      <div class="row-actions" style="justify-content:center"><button class="btn secondary" id="rev">&larr; Go back and review</button><button class="btn secondary" id="new">Start a new orientation on this device</button></div>
-    </div>`;
-  $('#new').onclick = () => { reset(); route(); };
-  $('#rev').onclick = () => go(steps().at(-1));
+function fileAdapter(v) {
+  v.addEventListener('contextmenu', (e) => e.preventDefault());
+  v.addEventListener('ratechange', () => { if (v.playbackRate !== 1) v.playbackRate = 1; });
+  const endCbs = [];
+  v.addEventListener('ended', () => endCbs.forEach((f) => f()));
+  return {
+    ready: (cb) => (v.readyState >= 1 ? cb() : v.addEventListener('loadedmetadata', cb, { once: true })),
+    play: () => v.play(), pause: () => v.pause(), paused: () => v.paused,
+    time: () => v.currentTime, duration: () => v.duration || 0, seek: (t) => { v.currentTime = t; },
+    onEnd: (fn) => endCbs.push(fn),
+    onState: (fn) => { v.addEventListener('play', fn); v.addEventListener('pause', fn); },
+    onSeeking: (fn) => v.addEventListener('seeking', fn),
+  };
+}
+
+function ytAdapter(elId, id) {
+  const readyCbs = [], endCbs = [], stateCbs = [];
+  let isReady = false;
+  const player = new YT.Player(elId, {
+    videoId: id,
+    playerVars: { controls: 0, disablekb: 1, rel: 0, modestbranding: 1, playsinline: 1, fs: 0, iv_load_policy: 3 },
+    events: {
+      onReady: () => { isReady = true; readyCbs.forEach((f) => f()); },
+      onStateChange: (e) => { stateCbs.forEach((f) => f()); if (e.data === 0) endCbs.forEach((f) => f()); },
+      onPlaybackRateChange: () => { if (player.getPlaybackRate() !== 1) player.setPlaybackRate(1); },
+    },
+  });
+  return {
+    ready: (cb) => (isReady ? cb() : readyCbs.push(cb)),
+    play: () => player.playVideo(), pause: () => player.pauseVideo(), paused: () => player.getPlayerState?.() !== 1,
+    time: () => player.getCurrentTime?.() || 0, duration: () => player.getDuration?.() || 0, seek: (t) => player.seekTo(t, true),
+    onEnd: (fn) => endCbs.push(fn),
+    onState: (fn) => stateCbs.push(fn),
+    onSeeking: () => {},
+  };
+}
+
+// Shared LMS controls: play/pause, progress bar (backwards only), full screen. Forward seeking is blocked.
+function setupPlayer(wrap, i, P, markWatched) {
+  const done = () => !!state.videos[i];
+  let max = done() ? Infinity : Number(state.vpos[i] || 0);
+  const play = wrap.querySelector('.lv-play'), bar = wrap.querySelector('.lv-bar'), time = wrap.querySelector('.lv-time');
+  const pos = wrap.querySelector('.lv-pos'), watched = wrap.querySelector('.lv-watched');
+  let lastSave = 0;
+  const draw = () => {
+    const d = P.duration(), t = P.time();
+    if (d) { pos.style.width = `${(t / d) * 100}%`; watched.style.width = `${(Math.min(max, d) / d) * 100}%`; }
+    time.textContent = `${fmtT(t)} / ${fmtT(d)}`;
+    play.innerHTML = P.paused() ? '&#9654;' : '&#10074;&#10074;';
+  };
+  const tick = () => {
+    if (!document.body.contains(wrap)) { clearInterval(timer); return; }
+    const t = P.time();
+    if (!done()) {
+      if (t > max + 1.5) { P.seek(max); toast("You can't skip ahead in this video"); }
+      else if (!P.paused()) max = Math.max(max, t);
+      if (Date.now() - lastSave > 3000) { state.vpos[i] = max; save(); lastSave = Date.now(); }
+    }
+    draw();
+  };
+  P.ready(() => { if (!done() && max > 0) P.seek(Math.min(max, Math.max(0, P.duration() - 2))); draw(); });
+  P.onSeeking(() => { if (!done() && P.time() > max + 1.5) P.seek(max); });
+  P.onState(draw);
+  P.onEnd(() => {
+    const d = P.duration();
+    if (done() || max >= d - 2.5) { max = Infinity; markWatched(i); } else P.seek(max);
+    draw();
+  });
+  const timer = setInterval(tick, 400);
+  const toggle = () => (P.paused() ? P.play() : P.pause());
+  play.onclick = toggle;
+  wrap.querySelector('.lv-shield').onclick = toggle;
+  bar.onclick = (e) => {
+    const r = bar.getBoundingClientRect(), d = P.duration();
+    const target = ((e.clientX - r.left) / r.width) * d;
+    if (done() || target <= max) P.seek(target);
+    else toast("You can only go back to parts you've already watched");
+  };
+  wrap.querySelector('.lv-fs').onclick = () => (document.fullscreenElement ? document.exitFullscreen() : wrap.requestFullscreen?.());
 }
 
 init();

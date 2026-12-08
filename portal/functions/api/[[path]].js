@@ -247,16 +247,24 @@ function download(bytes, filename, mime) {
   return new Response(bytes, { headers: { 'content-type': mime, 'content-disposition': `attachment; filename="${filename.replace(/[^\w .()-]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(filename)}`, 'cache-control': 'no-store' } });
 }
 
-// Creates the tables on first use, so no manual database step is needed after deploying.
+// Creates and upgrades the tables on first use, so no manual database step is needed after deploying.
 let schemaReady = false;
 async function ensureSchema(env, origin) {
   if (schemaReady) return;
-  const ok = await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='secrets'").first();
-  if (!ok) {
+  const have = async (table) => !!(await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").bind(table).first());
+  if (!(await have('media'))) {
     const sql = await (await env.ASSETS.fetch(new URL('/schema.sql', origin))).text();
     const stmts = sql.split(';').map((x) => x.replace(/--.*$/gm, '').trim()).filter(Boolean);
+    const cols = new Set((await env.DB.prepare('PRAGMA table_info(students)').all()).results.map((c) => c.name));
+    // older databases: add the access-code columns before anything indexes them
+    if (cols.size) {
+      for (const c of ['access_code', 'code_expires', 'code_created_at', 'code_last_used']) {
+        if (!cols.has(c)) await env.DB.prepare(`ALTER TABLE students ADD COLUMN ${c} TEXT`).run();
+      }
+    }
     await env.DB.batch(stmts.map((x) => env.DB.prepare(x)));
   }
+  await env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS idx_students_code ON students(access_code)').run();
   schemaReady = true;
 }
 
@@ -315,8 +323,24 @@ async function authApi({ request, env }, p, m, url) {
   }
   if (p[0] === 'login' && m === 'POST') {
     const b = await body(request);
-    const u = await env.DB.prepare('SELECT * FROM users WHERE email = ?').bind(String(b.email || '').trim().toLowerCase()).first();
-    if (!u || !u.active || !(await verifyPassword(String(b.password || ''), u))) return bad('Email or password is incorrect', 401);
+    const ip = `login:${request.headers.get('cf-connecting-ip') || 'local'}`;
+    if ((await env.DB.prepare("SELECT COUNT(*) n FROM access_attempts WHERE ip = ? AND at > datetime('now', '-15 minutes')").bind(ip).first()).n >= 10) {
+      return bad('Too many sign-in attempts. Please wait 15 minutes and try again.', 429);
+    }
+    // Sign in with the email address or the name on the account (any capitals, extra spaces ignored)
+    const id = String(b.email || '').trim().replace(/\s+/g, ' ').toLowerCase();
+    let u = await env.DB.prepare('SELECT * FROM users WHERE email = ?').bind(id).first();
+    if (!u && id) {
+      const { results } = await env.DB.prepare('SELECT * FROM users WHERE lower(name) = ?').bind(id).all();
+      if (results.length === 1) u = results[0];
+    }
+    const pw = String(b.password || '');
+    // passwords pasted or autofilled on another device sometimes carry a space at the end
+    const okPw = u && u.active && ((await verifyPassword(pw, u)) || (pw !== pw.trim() && (await verifyPassword(pw.trim(), u))));
+    if (!okPw) {
+      await env.DB.prepare('INSERT INTO access_attempts (ip) VALUES (?)').bind(ip).run();
+      return bad(!u ? 'No staff account found with that email or name' : !u.active ? 'This login has been disabled. Ask the master admin.' : 'The password is incorrect', 401);
+    }
     return json({ ok: true }, 200, { 'set-cookie': await createSession(env, u.id, secure) });
   }
   if (p[0] === 'logout' && m === 'POST') return json({ ok: true }, 200, { 'set-cookie': await endSession(env, request, secure) });
@@ -334,22 +358,103 @@ async function authApi({ request, env }, p, m, url) {
   return bad('Not found', 404);
 }
 
+const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const codeExpiry = (days) => { const d = Math.min(365, Math.max(1, Number(days) || 30)); return new Date(Date.now() + d * 864e5).toISOString().replace('T', ' ').slice(0, 19); };
+const normCode = (raw) => String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+const fmtCode = (c) => (c ? `${c.slice(0, 4)}-${c.slice(4)}` : '');
+function newCode() {
+  const r = crypto.getRandomValues(new Uint32Array(8));
+  return Array.from(r, (x) => CODE_CHARS[x % CODE_CHARS.length]).join('');
+}
+
+// ---------------------------------------------------------------- media (audio / video uploaded by staff)
+const D1_CHUNK = 1_800_000;
+const R2_CHUNK = 8 * 1024 * 1024;
+async function readChunk(env, media, n) {
+  if (media.storage === 'r2') {
+    const o = await env.MEDIA.get(`${media.id}/${n}`);
+    return o ? new Uint8Array(await o.arrayBuffer()) : null;
+  }
+  const row = await env.DB.prepare('SELECT data FROM media_chunks WHERE media_id = ? AND n = ?').bind(media.id, n).first();
+  return row ? new Uint8Array(row.data) : null;
+}
+async function serveMedia(env, request, id) {
+  const media = await env.DB.prepare("SELECT * FROM media WHERE id = ? AND status = 'ready'").bind(id).first();
+  if (!media) return bad('Not found', 404);
+  const size = media.size, cs = media.chunk_size;
+  const head = { 'content-type': media.mime, 'accept-ranges': 'bytes', 'cache-control': 'private, max-age=3600', 'content-disposition': 'inline', 'x-content-type-options': 'nosniff' };
+  const range = /bytes=(\d*)-(\d*)/.exec(request.headers.get('range') || '');
+  let start = 0, end = size - 1, partial = false;
+  if (range) {
+    partial = true;
+    if (range[1] === '') { start = Math.max(0, size - Number(range[2])); } else { start = Number(range[1]); if (range[2] !== '') end = Math.min(Number(range[2]), size - 1); }
+    if (start >= size || start > end) return new Response(null, { status: 416, headers: { 'content-range': `bytes */${size}` } });
+    // open-ended requests get a couple of chunks at a time; the player asks for more as it plays
+    if (range[2] === '') end = Math.min(size - 1, (Math.floor(start / cs) + 2) * cs - 1);
+  }
+  if (request.method === 'HEAD') return new Response(null, { status: 200, headers: { ...head, 'content-length': String(size) } });
+  const first = Math.floor(start / cs), last = Math.floor(end / cs);
+  let n = first;
+  const stream = new ReadableStream({
+    async pull(ctrl) {
+      if (n > last) return ctrl.close();
+      const c = await readChunk(env, media, n);
+      if (!c) { ctrl.error(new Error('missing chunk')); return; }
+      const from = n === first ? start - n * cs : 0;
+      const to = n === last ? end - n * cs + 1 : c.length;
+      ctrl.enqueue(c.subarray(from, to));
+      n++;
+    },
+  });
+  return new Response(stream, {
+    status: partial ? 206 : 200,
+    headers: { ...head, 'content-length': String(end - start + 1), ...(partial ? { 'content-range': `bytes ${start}-${end}/${size}` } : {}) },
+  });
+}
+
 async function publicApi({ request, env, waitUntil }, p, m, origin) {
   const s = await getSettings(env);
   if (p[0] === 'config' && m === 'GET') {
     return json({ orgName: s.orgName, logoUrl: s.logoUrl, welcome: s.welcome, ptr: s.ptr, videos: s.videos, listeningAudio: s.listeningAudio, courses: s.courses, steps: s.steps });
   }
-  if (p[0] === 'students' && p.length === 1 && m === 'POST') {
-    const b = await body(request);
-    if (!b.first_name || !b.last_name) return bad('First and last name are required');
-    const id = await insertRow(env, 'students', { ...b, progress: { started: now() } }, STUDENT_FIELDS.concat('progress'));
-    await log(env, id, 'orientation started', `${b.first_name} ${b.last_name} - ${b.course_code || ''}`);
-    return json({ id });
+  if (p[0] === 'media' && p[1] && (m === 'GET' || m === 'HEAD')) return serveMedia(env, request, p[1]);
+
+  // Students unlock their portal with the access code staff gave them. Every student call carries it.
+  const ip = request.headers.get('cf-connecting-ip') || 'local';
+  const tooMany = async () => (await env.DB.prepare("SELECT COUNT(*) n FROM access_attempts WHERE ip = ? AND at > datetime('now', '-15 minutes')").bind(ip).first()).n >= 15;
+  const failed = async () => {
+    await env.DB.batch([env.DB.prepare('INSERT INTO access_attempts (ip) VALUES (?)').bind(ip), env.DB.prepare("DELETE FROM access_attempts WHERE at < datetime('now', '-1 day')")]);
+    return json({ error: 'That access code is not valid. Check it with the staff member who gave it to you.', code: 'code-invalid' }, 401);
+  };
+  const byCode = async (raw) => {
+    const code = normCode(raw);
+    if (code.length !== 8) return null;
+    const st = await env.DB.prepare('SELECT * FROM students WHERE access_code = ?').bind(code).first();
+    if (!st) return null;
+    if (st.code_expires && st.code_expires < now()) return { expired: true };
+    return st;
+  };
+  if (p[0] === 'access' && m === 'POST') {
+    if (await tooMany()) return bad('Too many attempts. Please wait 15 minutes and try again.', 429);
+    const st = await byCode((await body(request)).code);
+    if (st?.expired) return bad('This access code has expired. Ask staff for a new one.', 401);
+    if (!st) return failed();
+    await env.DB.prepare("UPDATE students SET code_last_used = datetime('now') WHERE id = ?").bind(st.id).run();
+    const pr = parse(st.progress, {});
+    if (!pr.started) {
+      pr.started = now();
+      await env.DB.prepare('UPDATE students SET progress = ? WHERE id = ?').bind(JSON.stringify(pr), st.id).run();
+      await log(env, st.id, 'student portal unlocked with access code');
+    }
+    return json({ ok: true, first_name: st.first_name });
   }
-  const sid = p[1];
-  if (p[0] !== 'students' || !sid) return bad('Not found', 404);
-  const student = await env.DB.prepare('SELECT * FROM students WHERE id = ?').bind(sid).first();
-  if (!student) return bad('Student not found', 404);
+  if (p[0] !== 'me') return bad('Not found', 404);
+  if (await tooMany()) return bad('Too many attempts. Please wait 15 minutes and try again.', 429);
+  const student = await byCode(request.headers.get('x-access-code'));
+  if (student?.expired) return json({ error: 'This access code has expired. Ask staff for a new one.', code: 'code-expired' }, 401);
+  if (!student) return failed();
+  const sid = student.id;
+  p = ['students', sid, ...p.slice(1)];
   const progress = parse(student.progress, {});
   const setProgress = async (k, v) => { progress[k] = v; await env.DB.prepare("UPDATE students SET progress = ?, updated_at = datetime('now') WHERE id = ?").bind(JSON.stringify(progress), sid).run(); };
 
@@ -357,8 +462,10 @@ async function publicApi({ request, env, waitUntil }, p, m, origin) {
   if (p.length === 2 && m === 'PUT') {
     const b = await body(request);
     await updateRow(env, 'students', sid, b, ['first_name', 'last_name', 'email', 'phone', 'dob', 'student_number', 'usi', 'nationality', 'course_code', 'course_name', 'orientation_date']);
-    await log(env, sid, 'details updated by student');
-    return json({ ok: true });
+    const first = !progress.details;
+    await setProgress('details', now());
+    await log(env, sid, first ? 'details confirmed by student' : 'details updated by student');
+    return json({ ok: true, progress });
   }
   const existing = async (kind) => (await env.DB.prepare('SELECT id FROM submissions WHERE student_id = ? AND kind = ? ORDER BY created_at DESC LIMIT 1').bind(sid, kind).first())?.id;
   const saveSubmission = async (kind, data, signature = null, form_code = null) => {
@@ -372,11 +479,13 @@ async function publicApi({ request, env, waitUntil }, p, m, origin) {
   };
 
   if (p.length === 2 && m === 'GET') {
-    return json({ id: sid, first_name: student.first_name, last_name: student.last_name, course_code: student.course_code, course_name: student.course_name, progress });
+    const pick = ['first_name', 'last_name', 'email', 'phone', 'dob', 'student_number', 'usi', 'nationality', 'course_code', 'course_name', 'orientation_date'];
+    return json({ id: sid, ...Object.fromEntries(pick.map((k) => [k, student[k] || ''])), progress });
   }
   if (p[2] === 'progress' && m === 'POST') {
     const b = await body(request);
-    if (b.key && /^[\w.-]{1,40}$/.test(b.key)) await setProgress(b.key, b.value ?? now());
+    // students can only record video progress here; forms are recorded when they are submitted
+    if (b.key && /^(video\d{1,2}|completed)$/.test(b.key)) await setProgress(b.key, now());
     return json({ ok: true, progress });
   }
   if (p[2] === 'ptr' && m === 'POST') {
@@ -438,6 +547,63 @@ function handoverInfo(s, student) {
 async function staffApi({ request, env, rawEnv, waitUntil, user }, p, m, origin, url) {
   const q = url.searchParams;
   const [res, id, sub, subId] = p;
+
+  // ---- audio and video library
+  if (res === 'media') {
+    if (!id && m === 'GET') {
+      const { results } = await env.DB.prepare("SELECT id, kind, title, filename, mime, size, storage, status, created_by, created_at FROM media ORDER BY created_at DESC").all();
+      return json({ items: results, storage: env.MEDIA ? 'r2' : 'd1', maxBytes: env.MEDIA ? 4_000_000_000 : 300_000_000 });
+    }
+    if (!id && m === 'POST') {
+      const b = await body(request);
+      const mime = String(b.mime || '');
+      if (!/^(video|audio)\//.test(mime)) return bad('Upload a video (.mp4, .webm) or audio file (.mp3, .m4a, .wav)');
+      const size = Number(b.size);
+      const r2 = !!env.MEDIA;
+      if (!(size > 0)) return bad('The file is empty');
+      if (size > (r2 ? 4_000_000_000 : 300_000_000)) return bad(r2 ? 'Files can be up to 4 GB' : 'Files can be up to 300 MB with database storage. Turn on Cloudflare R2 for larger videos (see README).');
+      const cs = r2 ? R2_CHUNK : D1_CHUNK;
+      const mid = await insertRow(env, 'media', { kind: mime.startsWith('video') ? 'video' : 'audio', title: String(b.title || b.filename || 'Untitled').slice(0, 150), filename: String(b.filename || '').slice(0, 150),
+        mime, size, chunk_size: cs, chunks: Math.ceil(size / cs), storage: r2 ? 'r2' : 'd1', created_by: user.email },
+        ['kind', 'title', 'filename', 'mime', 'size', 'chunk_size', 'chunks', 'storage', 'created_by']);
+      return json({ id: mid, chunkSize: cs, chunks: Math.ceil(size / cs) });
+    }
+    const media = id && await env.DB.prepare('SELECT * FROM media WHERE id = ?').bind(id).first();
+    if (!media) return bad('Media not found', 404);
+    if (sub === 'chunk' && m === 'PUT') {
+      const n = Number(subId);
+      if (!(n >= 0 && n < media.chunks)) return bad('Bad chunk number');
+      const bytes = new Uint8Array(await request.arrayBuffer());
+      const expect = n === media.chunks - 1 ? media.size - n * media.chunk_size : media.chunk_size;
+      if (bytes.length !== expect) return bad(`Chunk ${n} should be ${expect} bytes`);
+      if (media.storage === 'r2') await env.MEDIA.put(`${id}/${n}`, bytes);
+      else await env.DB.prepare('INSERT OR REPLACE INTO media_chunks (media_id, n, data) VALUES (?, ?, ?)').bind(id, n, bytes).run();
+      return json({ ok: true });
+    }
+    if (sub === 'complete' && m === 'POST') {
+      let have;
+      if (media.storage === 'r2') {
+        have = 0; let cursor;
+        do { const l = await env.MEDIA.list({ prefix: `${id}/`, cursor }); have += l.objects.length; cursor = l.truncated ? l.cursor : null; } while (cursor);
+      } else have = (await env.DB.prepare('SELECT COUNT(*) n FROM media_chunks WHERE media_id = ?').bind(id).first()).n;
+      if (have !== media.chunks) return bad(`Upload incomplete (${have} of ${media.chunks} parts). Please upload again.`);
+      await env.DB.prepare("UPDATE media SET status = 'ready' WHERE id = ?").bind(id).run();
+      return json({ ok: true, url: `/api/public/media/${id}` });
+    }
+    if (!sub && m === 'PUT') {
+      const b = await body(request);
+      if (b.title) await env.DB.prepare('UPDATE media SET title = ? WHERE id = ?').bind(String(b.title).slice(0, 150), id).run();
+      return json({ ok: true });
+    }
+    if (!sub && m === 'DELETE') {
+      if (media.storage === 'r2') {
+        const keys = Array.from({ length: media.chunks }, (_, n) => `${id}/${n}`);
+        for (let i = 0; i < keys.length; i += 500) await env.MEDIA.delete(keys.slice(i, i + 500));
+      }
+      await env.DB.batch([env.DB.prepare('DELETE FROM media_chunks WHERE media_id = ?').bind(id), env.DB.prepare('DELETE FROM media WHERE id = ?').bind(id)]);
+      return json({ ok: true });
+    }
+  }
 
   // ---- user accounts (master admin)
   if (res === 'users') {
@@ -560,13 +726,33 @@ async function staffApi({ request, env, rawEnv, waitUntil, user }, p, m, origin,
       if (m === 'POST') {
         const b = await body(request);
         if (!b.first_name || !b.last_name) return bad('First and last name are required');
-        const nid = await insertRow(env, 'students', b, STUDENT_FIELDS);
-        await log(env, nid, 'student added by staff');
-        return json({ id: nid });
+        const extra = b.generate_code ? { access_code: newCode(), code_created_at: now(), code_expires: codeExpiry(b.code_days) } : {};
+        const nid = await insertRow(env, 'students', { ...b, ...extra }, STUDENT_FIELDS.concat(Object.keys(extra)));
+        await log(env, nid, 'student added by staff', extra.access_code ? 'access code created' : '');
+        return json({ id: nid, access_code: fmtCode(extra.access_code) });
       }
     }
     const student = await env.DB.prepare('SELECT * FROM students WHERE id = ?').bind(id).first();
     if (!student) return bad('Student not found', 404);
+    if (sub === 'code') {
+      if (m === 'POST') {
+        const b = await body(request);
+        for (let i = 0; i < 5; i++) {
+          const code = newCode();
+          try {
+            await env.DB.prepare("UPDATE students SET access_code = ?, code_created_at = datetime('now'), code_expires = ?, code_last_used = NULL WHERE id = ?").bind(code, codeExpiry(b.days), id).run();
+            await log(env, id, student.access_code ? 'access code regenerated' : 'access code created', `by ${user.email}`);
+            return json({ access_code: fmtCode(code), code_expires: codeExpiry(b.days) });
+          } catch { /* code collision: try another */ }
+        }
+        return bad('Could not create a code, please try again', 500);
+      }
+      if (m === 'DELETE') {
+        await env.DB.prepare('UPDATE students SET access_code = NULL, code_expires = NULL WHERE id = ?').bind(id).run();
+        await log(env, id, 'access code revoked', `by ${user.email}`);
+        return json({ ok: true });
+      }
+    }
     if (!sub) {
       if (m === 'GET') {
         const [subs, plans, dates, act] = await Promise.all([
