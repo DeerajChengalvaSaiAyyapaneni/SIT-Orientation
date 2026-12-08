@@ -457,7 +457,7 @@ function renderLlnd() {
       if (key === 'listening') {
         const audio = config.listeningAudio?.[f.code] || config.listeningAudio?.default;
         inner += `<div class="card flat"><b>Listen to the audio and answer the questions.</b>
-          ${audio ? (/\.(mp3|m4a|wav|ogg)(\?|$)/i.test(audio) || /^\/api\/public\/media\//.test(audio) ? `<audio controls controlslist="nodownload" src="${esc(audio)}" style="width:100%;margin-top:10px"></audio>` : `<p style="margin-top:10px"><a class="btn secondary" href="${esc(audio)}" target="_blank" rel="noopener">Play the audio</a></p>`)
+          ${audio ? (/\.(mp3|m4a|wav|ogg)(\?|$)/i.test(audio) || /^\/api\/public\/media\//.test(audio) ? `<audio controls controlslist="nodownload" src="${esc(audio)}" style="width:100%;margin-top:10px"></audio>` : /sharepoint\.com|onedrive\.|1drv\.ms|stream\.microsoft\.com|teams\.microsoft\.com/i.test(audio) ? '<p class="muted" style="margin:8px 0 0">Your trainer will play the audio recording for you.</p>' : `<p style="margin-top:10px"><a class="btn secondary" href="${esc(audio)}" target="_blank" rel="noopener">Play the audio</a></p>`)
           : '<p class="muted" style="margin:8px 0 0">Your trainer will play the audio recording for you.</p>'}</div>`;
       }
       if (key === 'speaking') {
@@ -645,7 +645,8 @@ function loadYt() {
 }
 
 function renderVideos() {
-  const vids = (config.videos || []).filter((v) => v.url);
+  const playable = (u) => isFile(u) || !!ytId(u) || videoEmbed(u)?.kind === 'iframe';
+  const vids = (config.videos || []).filter((v) => v.url && playable(v.url));
   state.videos = state.videos || {};
   state.vpos = state.vpos || {};
   vids.forEach((_, i) => { if (me.progress[`video${i + 1}`]) state.videos[i] = true; });

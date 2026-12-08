@@ -777,7 +777,8 @@ async function settingsView(_, qs) {
     const isLib = (u) => /^\/api\/public\/media\//.test(u || '');
     const audioField = (key, label, cur) => `<div class="grid g2" style="align-items:end"><label class="field"><span>${label}</span><select data-aus="${key}">${opt(auds, cur)}<option value="__link" ${cur && !isLib(cur) ? 'selected' : ''}>Use a link instead</option></select></label>
       <label class="field ${cur && !isLib(cur) ? '' : 'hidden'}" data-aulw="${key}"><span>Audio link</span><input type="url" data-aul="${key}" value="${cur && !isLib(cur) ? esc(cur) : ''}"></label></div>`;
-    el.innerHTML = `<h3>Orientation videos</h3>
+    const stale = s.videos.filter((v) => v.url && !isLib(v.url) && !/youtu\.?be/i.test(v.url));
+    el.innerHTML = `${stale.length ? `<div class="notice err"><b>${stale.length === 1 ? 'One video uses' : `${stale.length} videos use`} a SharePoint or other link that can't play inside the portal</b> (${stale.map((v) => esc(v.title || 'untitled')).join(', ')}). Students don't see ${stale.length === 1 ? 'it' : 'them'} until you fix this: download the file from SharePoint, upload it in <a href="#/media">Audio &amp; video</a>, then choose it below and save.</div>` : ''}<h3>Orientation videos</h3>
       <p class="muted small">Upload videos in <a href="#/media">Audio &amp; video</a>, then choose them here. Uploaded videos and YouTube videos can't be skipped or fast-forwarded by students. ${vids.length ? '' : '<b>No videos uploaded yet.</b>'}</p>
       <div id="vl"></div><button class="btn small ghost" id="addv">+ Add video</button>
       <h3 style="margin-top:22px">LLND listening audio</h3><p class="muted small">Plays inside the LLND Oral Communication section. Leave empty if the trainer plays it in class.</p>
@@ -800,10 +801,14 @@ async function settingsView(_, qs) {
     draw();
     $$('[data-aus]').forEach((e) => { e.onchange = () => $(`[data-aulw="${e.dataset.aus}"]`).classList.toggle('hidden', e.value !== '__link'); });
     $('#addv').onclick = () => { s.videos.push({ title: '', url: '', description: '' }); draw(); };
+    const blocked = (u) => /sharepoint\.com|onedrive\.|1drv\.ms|stream\.microsoft\.com|teams\.microsoft\.com/i.test(u || '');
     saveWith(() => {
       const la = {};
       $$('[data-aus]').forEach((e) => { const k = e.dataset.aus; const v = e.value === '__link' ? $(`[data-aul="${k}"]`).value.trim() : e.value; if (v) la[k] = v; });
       if (!la.default) la.default = '';
+      const bad = s.videos.find((v) => v.url && (blocked(v.url) || (!isLib(v.url) && !/youtu\.?be/i.test(v.url))));
+      if (bad) { toast(`"${bad.title || 'A video'}" uses a SharePoint or other link that can't play inside the portal. Download it, upload it in Audio & video, then choose it here.`, true); return null; }
+      if (Object.values(la).some(blocked)) { toast('SharePoint and OneDrive audio links can\'t play inside the portal. Upload the audio in Audio & video and choose it here.', true); return null; }
       return { videos: s.videos.filter((v) => v.title || v.url), listeningAudio: la };
     });
   }
