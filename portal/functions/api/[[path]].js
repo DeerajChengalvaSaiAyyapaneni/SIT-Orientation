@@ -583,7 +583,7 @@ async function staffApi({ request, env, rawEnv, waitUntil, user }, p, m, origin,
         let cursor;
         do { const l = await env.MEDIA.list({ prefix: `${id}/`, cursor }); have.push(...l.objects.map((o) => Number(o.key.split('/')[1]))); cursor = l.truncated ? l.cursor : null; } while (cursor);
       } else have = (await env.DB.prepare('SELECT n FROM media_chunks WHERE media_id = ?').bind(id).all()).results.map((r) => r.n);
-      return json({ status: media.status, size: media.size, chunkSize: media.chunk_size, chunks: media.chunks, have });
+      return json({ status: env.MEDIA && media.storage !== 'r2' ? 'restart' : media.status, size: media.size, chunkSize: media.chunk_size, chunks: media.chunks, have });
     }
     if (sub === 'chunk' && m === 'PUT') {
       const n = Number(subId);

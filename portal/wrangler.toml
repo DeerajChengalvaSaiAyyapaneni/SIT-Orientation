@@ -20,7 +20,7 @@ database_name = "orientation-portal"
 # [vars]
 # PORTAL_URL = "https://orientation.yourcollege.edu.au"
 
-# Optional: store uploaded videos in Cloudflare R2 (free up to 10 GB) instead of the database.
-# First enable R2 in the Cloudflare dashboard (R2 > Overview), then remove the # from the next 2 lines and push.
-# [[r2_buckets]]
-# binding = "MEDIA"
+# Uploaded videos and audio are stored in Cloudflare R2 (free up to 10 GB). The bucket is created on deploy.
+[[r2_buckets]]
+binding = "MEDIA"
+bucket_name = "sit-orientation-media"
