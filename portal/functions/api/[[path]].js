@@ -552,6 +552,12 @@ async function staffApi({ request, env, rawEnv, waitUntil, user }, p, m, origin,
   // ---- audio and video library
   if (res === 'media') {
     if (!id && m === 'GET') {
+      // tidy away uploads that were abandoned more than 3 days ago, so they don't fill the storage
+      const stale = (await env.DB.prepare("SELECT id, storage, chunks FROM media WHERE status = 'uploading' AND created_at < datetime('now', '-3 days') LIMIT 5").all()).results;
+      for (const x of stale) {
+        if (x.storage === 'r2' && env.MEDIA) { const keys = Array.from({ length: x.chunks }, (_, n) => `${x.id}/${n}`); for (let i = 0; i < keys.length; i += 500) await env.MEDIA.delete(keys.slice(i, i + 500)); }
+        await env.DB.batch([env.DB.prepare('DELETE FROM media_chunks WHERE media_id = ?').bind(x.id), env.DB.prepare('DELETE FROM media WHERE id = ?').bind(x.id)]);
+      }
       const { results } = await env.DB.prepare("SELECT id, kind, title, filename, mime, size, storage, status, created_by, created_at FROM media ORDER BY created_at DESC").all();
       return json({ items: results, storage: env.MEDIA ? 'r2' : 'd1', maxBytes: env.MEDIA ? 4_000_000_000 : 300_000_000 });
     }
@@ -571,6 +577,14 @@ async function staffApi({ request, env, rawEnv, waitUntil, user }, p, m, origin,
     }
     const media = id && await env.DB.prepare('SELECT * FROM media WHERE id = ?').bind(id).first();
     if (!media) return bad('Media not found', 404);
+    if (sub === 'parts' && m === 'GET') { // which parts are already stored, so an upload can resume
+      let have = [];
+      if (media.storage === 'r2') {
+        let cursor;
+        do { const l = await env.MEDIA.list({ prefix: `${id}/`, cursor }); have.push(...l.objects.map((o) => Number(o.key.split('/')[1]))); cursor = l.truncated ? l.cursor : null; } while (cursor);
+      } else have = (await env.DB.prepare('SELECT n FROM media_chunks WHERE media_id = ?').bind(id).all()).results.map((r) => r.n);
+      return json({ status: media.status, size: media.size, chunkSize: media.chunk_size, chunks: media.chunks, have });
+    }
     if (sub === 'chunk' && m === 'PUT') {
       const n = Number(subId);
       if (!(n >= 0 && n < media.chunks)) return bad('Bad chunk number');

@@ -518,12 +518,26 @@ async function ptrView(sub, head) {
 // ------------------------------------------------------------------ media library (audio + video stored in the portal)
 const fmtSize = (n) => (n > 1e9 ? `${(n / 1e9).toFixed(2)} GB` : `${(n / 1e6).toFixed(1)} MB`);
 async function uploadMedia(file, title, onProgress) {
-  const info = await api('staff/media', { method: 'POST', body: { title, filename: file.name, mime: file.type || (/\.mp3$/i.test(file.name) ? 'audio/mpeg' : 'video/mp4'), size: file.size } });
-  let done = 0;
+  // resume an earlier attempt at the same file if one was interrupted
+  const rkey = `sit-upload:${file.name}:${file.size}:${file.lastModified}`;
+  let info = null, have = new Set();
+  const prevId = localStorage.getItem(rkey);
+  if (prevId) {
+    try {
+      const pr = await api(`staff/media/${prevId}/parts`);
+      if (pr.status === 'uploading' && pr.size === file.size) { info = { id: prevId, chunkSize: pr.chunkSize, chunks: pr.chunks }; have = new Set(pr.have); }
+    } catch { /* start again */ }
+  }
+  if (!info) {
+    info = await api('staff/media', { method: 'POST', body: { title, filename: file.name, mime: file.type || (/\.mp3$/i.test(file.name) ? 'audio/mpeg' : 'video/mp4'), size: file.size } });
+    localStorage.setItem(rkey, info.id);
+  }
+  let done = have.size;
+  onProgress(done / info.chunks);
   const putChunk = async (n) => {
     const blob = file.slice(n * info.chunkSize, Math.min(file.size, (n + 1) * info.chunkSize));
     let last = '';
-    for (let attempt = 0; attempt < 6; attempt++) {
+    for (let attempt = 0; attempt < 8; attempt++) {
       let r;
       try { r = await fetch(`/api/staff/media/${info.id}/chunk/${n}`, { method: 'PUT', body: blob, credentials: 'same-origin' }); }
       catch (e) { last = 'network error'; r = null; }
@@ -534,13 +548,15 @@ async function uploadMedia(file, title, onProgress) {
         if (r.status === 401) throw new Error('Your login has expired. Log in again and retry the upload.');
         if (r.status < 500 && r.status !== 429) throw new Error(last);
       }
-      await new Promise((res) => setTimeout(res, 1000 * 2 ** attempt));
+      await new Promise((res) => setTimeout(res, Math.min(20000, 1000 * 2 ** attempt)));
     }
-    throw new Error(`Upload failed on part ${n + 1} of ${info.chunks} (${last}). Please try again.`);
+    throw new Error(`Upload paused on part ${n + 1} of ${info.chunks} (${last}). Click Upload again with the same file to carry on from where it stopped.`);
   };
-  const queue = Array.from({ length: info.chunks }, (_, n) => n);
+  const queue = Array.from({ length: info.chunks }, (_, n) => n).filter((n) => !have.has(n));
   await Promise.all(Array.from({ length: 2 }, async () => { while (queue.length) await putChunk(queue.shift()); }));
-  return api(`staff/media/${info.id}/complete`, { method: 'POST' });
+  const res = await api(`staff/media/${info.id}/complete`, { method: 'POST' });
+  localStorage.removeItem(rkey);
+  return res;
 }
 let mediaCache = null;
 async function mediaList(force) { if (!mediaCache || force) mediaCache = await api('staff/media'); return mediaCache; }
