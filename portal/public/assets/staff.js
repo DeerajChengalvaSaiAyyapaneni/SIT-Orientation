@@ -522,16 +522,24 @@ async function uploadMedia(file, title, onProgress) {
   let done = 0;
   const putChunk = async (n) => {
     const blob = file.slice(n * info.chunkSize, Math.min(file.size, (n + 1) * info.chunkSize));
-    for (let attempt = 0; attempt < 4; attempt++) {
-      const r = await fetch(`/api/staff/media/${info.id}/chunk/${n}`, { method: 'PUT', body: blob });
-      if (r.ok) { done++; onProgress(done / info.chunks); return; }
-      if (r.status < 500 && r.status !== 429) throw new Error((await r.json().catch(() => ({}))).error || `Upload failed (${r.status})`);
-      await new Promise((res) => setTimeout(res, 1500 * (attempt + 1)));
+    let last = '';
+    for (let attempt = 0; attempt < 6; attempt++) {
+      let r;
+      try { r = await fetch(`/api/staff/media/${info.id}/chunk/${n}`, { method: 'PUT', body: blob, credentials: 'same-origin' }); }
+      catch (e) { last = 'network error'; r = null; }
+      if (r?.ok) { done++; onProgress(done / info.chunks); return; }
+      if (r) {
+        const j = await r.json().catch(() => ({}));
+        last = j.error || `server answered ${r.status}`;
+        if (r.status === 401) throw new Error('Your login has expired. Log in again and retry the upload.');
+        if (r.status < 500 && r.status !== 429) throw new Error(last);
+      }
+      await new Promise((res) => setTimeout(res, 1000 * 2 ** attempt));
     }
-    throw new Error('Upload failed. Check your connection and try again.');
+    throw new Error(`Upload failed on part ${n + 1} of ${info.chunks} (${last}). Please try again.`);
   };
   const queue = Array.from({ length: info.chunks }, (_, n) => n);
-  await Promise.all(Array.from({ length: 3 }, async () => { while (queue.length) await putChunk(queue.shift()); }));
+  await Promise.all(Array.from({ length: 2 }, async () => { while (queue.length) await putChunk(queue.shift()); }));
   return api(`staff/media/${info.id}/complete`, { method: 'POST' });
 }
 let mediaCache = null;

@@ -368,7 +368,8 @@ function newCode() {
 }
 
 // ---------------------------------------------------------------- media (audio / video uploaded by staff)
-const D1_CHUNK = 1_800_000;
+// small parts keep each request well inside the Workers free-plan CPU limit
+const D1_CHUNK = 512 * 1024;
 const R2_CHUNK = 8 * 1024 * 1024;
 async function readChunk(env, media, n) {
   if (media.storage === 'r2') {
@@ -390,7 +391,7 @@ async function serveMedia(env, request, id) {
     if (range[1] === '') { start = Math.max(0, size - Number(range[2])); } else { start = Number(range[1]); if (range[2] !== '') end = Math.min(Number(range[2]), size - 1); }
     if (start >= size || start > end) return new Response(null, { status: 416, headers: { 'content-range': `bytes */${size}` } });
     // open-ended requests get a couple of chunks at a time; the player asks for more as it plays
-    if (range[2] === '') end = Math.min(size - 1, (Math.floor(start / cs) + 2) * cs - 1);
+    if (range[2] === '') end = Math.min(size - 1, (Math.floor(start / cs) + Math.max(2, Math.ceil(2_000_000 / cs))) * cs - 1);
   }
   if (request.method === 'HEAD') return new Response(null, { status: 200, headers: { ...head, 'content-length': String(size) } });
   const first = Math.floor(start / cs), last = Math.floor(end / cs);
@@ -573,11 +574,16 @@ async function staffApi({ request, env, rawEnv, waitUntil, user }, p, m, origin,
     if (sub === 'chunk' && m === 'PUT') {
       const n = Number(subId);
       if (!(n >= 0 && n < media.chunks)) return bad('Bad chunk number');
-      const bytes = new Uint8Array(await request.arrayBuffer());
+      const bytes = await request.arrayBuffer();
       const expect = n === media.chunks - 1 ? media.size - n * media.chunk_size : media.chunk_size;
-      if (bytes.length !== expect) return bad(`Chunk ${n} should be ${expect} bytes`);
-      if (media.storage === 'r2') await env.MEDIA.put(`${id}/${n}`, bytes);
-      else await env.DB.prepare('INSERT OR REPLACE INTO media_chunks (media_id, n, data) VALUES (?, ?, ?)').bind(id, n, bytes).run();
+      if (bytes.byteLength !== expect) return bad(`Part ${n + 1} should be ${expect} bytes but ${bytes.byteLength} arrived. Please upload again.`);
+      try {
+        if (media.storage === 'r2') await env.MEDIA.put(`${id}/${n}`, bytes);
+        else await env.DB.prepare('INSERT OR REPLACE INTO media_chunks (media_id, n, data) VALUES (?, ?, ?)').bind(id, n, bytes).run();
+      } catch (e) {
+        console.error('media chunk store failed', id, n, e);
+        return json({ error: `Storage error on part ${n + 1}: ${String(e?.message || e).slice(0, 200)}` }, 500);
+      }
       return json({ ok: true });
     }
     if (sub === 'complete' && m === 'POST') {
