@@ -15,7 +15,7 @@ Students can go back to any earlier page (Back buttons, or click a finished step
 - Mark the LLND online. The question outcomes (Yes/No), ACSF levels, support plan and assessor declaration are written into the same document.
 - Send every submission to the Indian team automatically through **Outlook email** (PDF and Word attached, plus any uploaded files) and/or a **Teams** card with download links.
 - **LMS handover**: when a student submits the PTR, a "Type in Teams" button opens the *LMS handover* chat with the message already typed but **not sent** (see the note below).
-- Keep student records: details, enrolment dates, linked **timetable** (downloadable as PDF or a calendar file), **payment plans** built from the student's request, and **compulsory/key dates**.
+- Keep student records: details, enrolment dates, **payment plans** built from the student's request, and **compulsory/key dates**.
 - Staff can sign in with their **email or name** on any computer.
 - Download **CSV reports** (students, submitted forms and LLND levels, PTR answers, payment instalments, key dates).
 
@@ -35,8 +35,8 @@ Students can go back to any earlier page (Back buttons, or click a finished step
 
 ### Staff logins
 - The first person to open `/staff.html` after deploying creates the **master admin** account. Do this straight away.
-- **Master admin**: everything, plus Settings, **Users & logins** (add staff, reset passwords, disable or delete logins) and **API keys**, and deleting students or timetables.
-- **Staff**: students, forms, marking, timetables, payment plans, key dates and reports. Staff can change their own password in Settings > My password.
+- **Master admin**: everything, plus Settings, **Users & logins** (add staff, reset passwords, disable or delete logins) and **API keys**, and deleting students.
+- **Staff**: students, forms, marking, payment plans, key dates and reports. Staff can change their own password in Settings > My password.
 - Passwords are stored as PBKDF2 hashes. Sessions last 7 days and use a secure, HttpOnly cookie.
 - Forgotten master password: if no other master admin can reset it, delete the row in the D1 `users` table (Cloudflare dashboard > D1 > orientation-portal > Console: `DELETE FROM users;`) and open `/staff.html` to create a new master admin.
 

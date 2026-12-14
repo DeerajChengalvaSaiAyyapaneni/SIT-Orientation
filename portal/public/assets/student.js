@@ -166,7 +166,7 @@ function renderHome() {
       </div><div class="hero-logo"><img src="/assets/img/logo.png" alt=""></div></div>
       ${progressBar()}
     </section>
-    ${allDone ? `<div class="card done-card"><div class="big-tick">&#10003;</div><h2>Orientation complete</h2><p class="muted">Thank you. Your forms have been sent to our team. A staff member will contact you about your timetable and next steps. You can still open any module to review it.</p></div>`
+    ${allDone ? `<div class="card done-card"><div class="big-tick">&#10003;</div><h2>Orientation complete</h2><p class="muted">Thank you. Your forms have been sent to our team. A staff member will contact you about the next steps. You can still open any module to review it.</p></div>`
       : `<div class="card"><div class="card-head"><div><h2 style="margin:0">Your orientation modules</h2><p class="muted small" style="margin:4px 0 0">Complete each module in order. The next module unlocks when you finish the one before it.</p></div>
         <button class="btn lg" data-open="${nextKey}">${l.filter(isDone).length ? 'Continue' : 'Start'}: ${MODULE_INFO[nextKey].title} &rarr;</button></div></div>`}
     <div class="modules">${l.map((k, i) => {

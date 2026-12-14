@@ -1,4 +1,4 @@
-// Staff dashboard: students, documents, LLND marking, LMS handover, timetables, payment plans, key dates, reports, settings.
+// Staff dashboard: students, documents, LLND marking, LMS handover, payment plans, key dates, reports, settings.
 import { $, $$, esc, api, toast, today, fmtDate, fmtDateTime, money, renderLines, openHandover, teamsHandoverLink } from './common.js';
 import { fillPdf } from './pdf-fill.js';
 
@@ -60,7 +60,7 @@ function route() {
   const qs = new URLSearchParams(query);
   $$('#nav a[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === (parts[0] === 'student' || parts[0] === 'submission' ? 'students' : parts[0] || '')));
   window.scrollTo(0, 0);
-  const views = { media: mediaView, '': dashboard, students: studentsView, student: studentView, submission: submissionView, timetables: timetablesView, dates: datesView, reports: reportsView, settings: settingsView, 'print-timetable': printTimetableView, 'print-plan': printPlanView };
+  const views = { media: mediaView, '': dashboard, students: studentsView, student: studentView, submission: submissionView, dates: datesView, reports: reportsView, settings: settingsView, 'print-plan': printPlanView };
   const fn = views[parts[0] || ''] || dashboard;
   // keep the dashboard and student list up to date while students work in their portal
   clearInterval(window.__live);
@@ -231,7 +231,7 @@ function readStudentForm(root) {
 async function studentView([id], qs) {
   const s = await api(`staff/students/${id}`);
   const tab = qs.get('tab') || 'overview';
-  const tabs = [['overview', 'Overview'], ['documents', `Documents (${s.submissions.length})`], ['enrolment', 'Enrolment & timetable'], ['payments', 'Payment plan'], ['dates', `Key dates (${s.keyDates.length})`], ['activity', 'Activity']];
+  const tabs = [['overview', 'Overview'], ['documents', `Documents (${s.submissions.length})`], ['enrolment', 'Enrolment'], ['payments', 'Payment plan'], ['dates', `Key dates (${s.keyDates.length})`], ['activity', 'Activity']];
   app.innerHTML = `
     <div class="card-head"><div><a href="#/students" class="small">&larr; Students</a><h1 style="margin:4px 0 0">${esc(s.first_name)} ${esc(s.last_name)}</h1>
       <div class="muted">${esc(s.course_code || 'No course')} ${esc(s.course_name || '')} · Orientation ${fmtDate(s.orientation_date)}</div></div>
@@ -297,24 +297,13 @@ function tabDocuments(el, s) {
   $$('[data-resend]').forEach((b) => b.onclick = async () => { b.disabled = true; const r = await api(`staff/submissions/${b.dataset.resend}/resend`, { method: 'POST' }); toast(r.note || `Email: ${r.email || 'not set up'} · Teams: ${r.teams || 'not set up'}`); route(); });
 }
 
-// ---- enrolment + timetable
+// ---- enrolment
 async function tabEnrolment(el, s) {
-  const tts = await api('staff/timetables');
-  const tt = s.timetable;
-  el.innerHTML = `<div class="grid g2">
-    <div class="card"><h3>Enrolment</h3>
+  el.innerHTML = `<div class="card" style="max-width:640px"><h3>Enrolment</h3>
       <div class="grid g2"><label class="field"><span>Enrolment start</span><input type="date" id="es" value="${esc(s.enrol_start || '')}"></label>
       <label class="field"><span>Enrolment end</span><input type="date" id="ee" value="${esc(s.enrol_end || '')}"></label></div>
-      <label class="field"><span>Timetable</span><select id="tt"><option value="">No timetable</option>${tts.map((t) => `<option value="${t.id}" ${s.timetable_id === t.id ? 'selected' : ''}>${esc(t.name)}${t.course_code ? ` (${esc(t.course_code)})` : ''}</option>`).join('')}</select></label>
-      <p class="small muted">Timetables are set up under <a href="#/timetables">Timetables</a>. ${tts.filter((t) => t.course_code === s.course_code).length ? '' : `None exist for ${esc(s.course_code || 'this course')} yet.`}</p>
-      <div class="row-actions"><button class="btn secondary" id="std">Add standard key dates</button><button class="btn" id="sv">Save enrolment</button></div></div>
-    <div class="card"><h3>Student timetable</h3>
-      ${tt ? `<dl class="kv"><dt>Timetable</dt><dd>${esc(tt.name)}</dd><dt>Location</dt><dd>${esc(tt.location || '-')}</dd><dt>Dates</dt><dd>${fmtDate(s.enrol_start || tt.start_date)} – ${fmtDate(s.enrol_end || tt.end_date)}</dd></dl>
-        <table class="table" style="margin-top:10px"><thead><tr><th>Day</th><th>Time</th><th>Unit / class</th><th>Room</th></tr></thead><tbody>${tt.sessions.map((x) => `<tr><td>${esc(x.day)}</td><td>${esc(x.start)}–${esc(x.end)}</td><td>${esc(x.unit)}${x.trainer ? `<div class="small muted">${esc(x.trainer)}</div>` : ''}</td><td>${esc(x.room || '')}</td></tr>`).join('')}</tbody></table>
-        <div class="row-actions"><a class="btn secondary" href="/api/staff/students/${s.id}/timetable.ics">Calendar file (.ics)</a><a class="btn" href="#/print-timetable/${s.id}">Download PDF</a>
-        ${s.email ? `<a class="btn ghost" href="mailto:${esc(s.email)}?subject=${encodeURIComponent('Your class timetable')}&body=${encodeURIComponent(`Hi ${s.first_name},\n\nPlease find your class timetable attached.\n\nKind regards`)}">Email student</a>` : ''}</div>`
-      : '<div class="empty small">Link a timetable to this student to download it.</div>'}</div></div>`;
-  $('#sv').onclick = async () => { await api(`staff/students/${s.id}`, { method: 'PUT', body: { enrol_start: $('#es').value, enrol_end: $('#ee').value, timetable_id: $('#tt').value || null, status: s.status === 'orientation' ? 'enrolled' : s.status } }); toast('Enrolment saved'); route(); };
+      <div class="row-actions"><button class="btn secondary" id="std">Add standard key dates</button><button class="btn" id="sv">Save enrolment</button></div></div>`;
+  $('#sv').onclick = async () => { await api(`staff/students/${s.id}`, { method: 'PUT', body: { enrol_start: $('#es').value, enrol_end: $('#ee').value, status: s.status === 'orientation' ? 'enrolled' : s.status } }); toast('Enrolment saved'); route(); };
   $('#std').onclick = async () => {
     const add = [['Orientation', s.orientation_date, 'Orientation'], ['Course start', $('#es').value, 'Course start'], ['Course end', $('#ee').value, 'Course end']].filter((x) => x[1]);
     for (const [title, date, category] of add) if (!s.keyDates.some((k) => k.title === title && k.date === date)) await api(`staff/students/${s.id}/dates`, { method: 'POST', body: { title, date, category } });
@@ -592,7 +581,7 @@ async function mediaView() {
   $$('[data-mdel]').forEach((b) => { b.onclick = async () => { if (!confirm('Delete this file? Students will no longer see it.')) return; await api(`staff/media/${b.dataset.mdel}`, { method: 'DELETE' }); mediaCache = null; route(); }; });
 }
 
-// ------------------------------------------------------------------ printable timetable / payment plan
+// ------------------------------------------------------------------ printable payment plan
 const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 function docHeader(title) {
   return `<div style="display:flex;align-items:center;justify-content:space-between;border-bottom:3px solid var(--brand);padding-bottom:12px;margin-bottom:18px">
@@ -600,33 +589,6 @@ function docHeader(title) {
     <h1 style="margin:0;font-size:1.35rem">${esc(title)}</h1></div>`;
 }
 const printBar = (back) => `<div class="no-print row-actions" style="max-width:900px;margin:0 auto 14px"><a class="btn secondary" href="${back}">Back</a><button class="btn" onclick="window.print()">Download PDF / Print</button></div>`;
-
-async function printTimetableView([sid]) {
-  const s = await api(`staff/students/${sid}`);
-  const tt = s.timetable;
-  if (!tt) throw new Error('No timetable linked to this student');
-  const start = s.enrol_start || tt.start_date, end = s.enrol_end || tt.end_date;
-  const rows = [];
-  if (start && end) {
-    for (let d = new Date(`${start}T00:00:00`); d <= new Date(`${end}T00:00:00`) && rows.length < 1500; d.setDate(d.getDate() + 1)) {
-      const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-      const br = tt.breaks.find((b) => b.from && b.to && iso >= b.from && iso <= b.to);
-      if (br) { if (!rows.length || rows.at(-1).brk !== br) rows.push({ brk: br, date: iso }); continue; }
-      for (const x of tt.sessions.filter((x) => x.day === days[d.getDay()])) rows.push({ date: iso, ...x });
-    }
-  }
-  app.innerHTML = `${printBar(`#/student/${sid}?tab=enrolment`)}<div class="doc-sheet">${docHeader('Student Timetable')}
-    <table><tbody><tr><th>Student</th><td>${esc(s.first_name)} ${esc(s.last_name)}</td><th>Student ID</th><td>${esc(s.student_number || '')}</td></tr>
-    <tr><th>Course</th><td colspan="3">${esc(s.course_code || '')} ${esc(s.course_name || '')}</td></tr>
-    <tr><th>Timetable</th><td>${esc(tt.name)}</td><th>Location</th><td>${esc(tt.location || '')}</td></tr>
-    <tr><th>Start</th><td>${fmtDate(start)}</td><th>End</th><td>${fmtDate(end)}</td></tr></tbody></table>
-    <h3>Weekly classes</h3><table><thead><tr><th>Day</th><th>Time</th><th>Unit / class</th><th>Trainer</th><th>Room</th><th>Mode</th></tr></thead><tbody>
-    ${tt.sessions.map((x) => `<tr><td>${esc(x.day)}</td><td>${esc(x.start)}–${esc(x.end)}</td><td>${esc(x.unit)}</td><td>${esc(x.trainer || '')}</td><td>${esc(x.room || '')}</td><td>${esc(x.mode || '')}</td></tr>`).join('')}</tbody></table>
-    ${tt.breaks.length ? `<h3>Breaks and holidays</h3><table><tbody>${tt.breaks.map((b) => `<tr><td>${esc(b.label || 'Break')}</td><td>${fmtDate(b.from)} – ${fmtDate(b.to)}</td></tr>`).join('')}</tbody></table>` : ''}
-    ${rows.length ? `<h3>Class dates</h3><table><thead><tr><th>Date</th><th>Day</th><th>Time</th><th>Unit / class</th><th>Room</th></tr></thead><tbody>${rows.map((r) => r.brk ? `<tr><td>${fmtDate(r.date)}</td><td colspan="4"><i>${esc(r.brk.label || 'Break')} until ${fmtDate(r.brk.to)}</i></td></tr>` : `<tr><td>${fmtDate(r.date)}</td><td>${esc(r.day)}</td><td>${esc(r.start)}–${esc(r.end)}</td><td>${esc(r.unit)}</td><td>${esc(r.room || '')}</td></tr>`).join('')}</tbody></table>` : ''}
-    ${tt.notes ? `<p><b>Notes:</b> ${esc(tt.notes)}</p>` : ''}
-    <p class="small muted">Attendance at all scheduled classes is mandatory. Generated ${fmtDate(today())}.</p></div>`;
-}
 
 async function printPlanView([sid, pid]) {
   const s = await api(`staff/students/${sid}`);
@@ -644,61 +606,6 @@ async function printPlanView([sid, pid]) {
     <tr><th colspan="2">Total of instalments</th><th>${money(sum)}</th><th></th></tr></tbody></table>
     <p>I agree to pay the amounts above on or before each due date. I understand that missed payments may affect my enrolment.</p>
     <div class="sign-lines"><div>Student signature &amp; date</div><div>Authorised staff signature &amp; date</div></div></div>`;
-}
-
-// ------------------------------------------------------------------ timetables
-async function timetablesView() {
-  const list = await api('staff/timetables');
-  let edit = null;
-  const render = () => {
-    const t = edit;
-    app.innerHTML = `<div class="card-head"><h1>Timetables</h1><button class="btn" id="new">New timetable</button></div>
-      ${t ? `<div class="card"><h3>${t.id ? 'Edit timetable' : 'New timetable'}</h3>
-        <div class="grid g3"><label class="field"><span>Name</span><input type="text" id="nm" value="${esc(t.name || '')}" placeholder="e.g. Commercial Cookery – Term 1 2027 – Mon/Tue"></label>
-        <label class="field"><span>Course</span><select id="cc"><option value="">Any</option>${settings.courses.map((c) => `<option value="${esc(c.code)}" ${t.course_code === c.code ? 'selected' : ''}>${esc(c.code)} – ${esc(c.name)}</option>`).join('')}</select></label>
-        <label class="field"><span>Campus / location</span><input type="text" id="lo" value="${esc(t.location || '')}"></label>
-        <label class="field"><span>Start date</span><input type="date" id="sd" value="${esc(t.start_date || '')}"></label>
-        <label class="field"><span>End date</span><input type="date" id="ed" value="${esc(t.end_date || '')}"></label></div>
-        <h4>Weekly classes</h4><div class="table-wrap"><table class="table"><thead><tr><th>Day</th><th>Start</th><th>End</th><th>Unit / class</th><th>Trainer</th><th>Room</th><th>Mode</th><th></th></tr></thead><tbody id="ses"></tbody></table></div>
-        <button class="btn small ghost" id="addses">+ Add class</button>
-        <h4 style="margin-top:16px">Breaks and holidays</h4><div class="table-wrap"><table class="table"><thead><tr><th>Label</th><th>From</th><th>To</th><th></th></tr></thead><tbody id="brk"></tbody></table></div>
-        <button class="btn small ghost" id="addbrk">+ Add break</button>
-        <label class="field" style="margin-top:12px"><span>Notes</span><textarea id="no" style="min-height:60px">${esc(t.notes || '')}</textarea></label>
-        <div class="row-actions">${t.id ? '<button class="btn danger" id="del">Delete</button><span class="space"></span>' : ''}<button class="btn secondary" id="cx">Cancel</button><button class="btn" id="sv">Save timetable</button></div></div>` : ''}
-      <div class="card" style="padding:0">${list.length ? `<table class="table"><thead><tr><th>Timetable</th><th>Course</th><th>Dates</th><th>Classes</th><th>Students</th><th></th></tr></thead><tbody>${list.map((x) => `<tr><td><b>${esc(x.name)}</b><div class="small muted">${esc(x.location || '')}</div></td><td>${esc(x.course_code || 'Any')}</td><td class="small">${fmtDate(x.start_date)} – ${fmtDate(x.end_date)}</td><td class="small">${x.sessions.map((s) => `${esc(s.day.slice(0, 3))} ${esc(s.start)}`).join(', ')}</td><td>${x.students}</td><td><button class="btn small secondary" data-edit="${x.id}">Edit</button> <button class="btn small ghost" data-copy="${x.id}">Copy</button></td></tr>`).join('')}</tbody></table>` : '<div class="empty">No timetables yet. Create one, then link it to students on their Enrolment tab.</div>'}</div>`;
-    $('#new').onclick = () => { edit = { name: '', sessions: [{ day: 'Monday', start: '09:00', end: '15:00', unit: '', trainer: '', room: '', mode: 'Face to face' }], breaks: [] }; render(); };
-    $$('[data-edit]').forEach((b) => b.onclick = () => { edit = structuredClone(list.find((x) => x.id === b.dataset.edit)); render(); });
-    $$('[data-copy]').forEach((b) => b.onclick = () => { edit = structuredClone(list.find((x) => x.id === b.dataset.copy)); delete edit.id; edit.name += ' (copy)'; render(); });
-    if (!t) return;
-    const ses = $('#ses'), brk = $('#brk');
-    const drawS = () => {
-      ses.innerHTML = t.sessions.map((s, i) => `<tr><td><select data-s="${i}" data-k="day">${days.slice(1).concat('Sunday').map((d) => `<option ${s.day === d ? 'selected' : ''}>${d}</option>`).join('')}</select></td>
-        <td><input type="time" data-s="${i}" data-k="start" value="${esc(s.start)}"></td><td><input type="time" data-s="${i}" data-k="end" value="${esc(s.end)}"></td>
-        <td><input type="text" data-s="${i}" data-k="unit" value="${esc(s.unit)}"></td><td><input type="text" data-s="${i}" data-k="trainer" value="${esc(s.trainer || '')}"></td>
-        <td><input type="text" data-s="${i}" data-k="room" value="${esc(s.room || '')}"></td><td><select data-s="${i}" data-k="mode">${['Face to face', 'Online', 'Work placement', 'Blended'].map((m) => `<option ${s.mode === m ? 'selected' : ''}>${m}</option>`).join('')}</select></td>
-        <td><button class="btn small ghost" data-srm="${i}">&times;</button></td></tr>`).join('');
-      $$('[data-s]', ses).forEach((el) => el.onchange = () => { t.sessions[el.dataset.s][el.dataset.k] = el.value; });
-      $$('[data-srm]', ses).forEach((b) => b.onclick = () => { t.sessions.splice(Number(b.dataset.srm), 1); drawS(); });
-    };
-    const drawB = () => {
-      brk.innerHTML = t.breaks.map((b, i) => `<tr><td><input type="text" data-b="${i}" data-k="label" value="${esc(b.label || '')}"></td><td><input type="date" data-b="${i}" data-k="from" value="${esc(b.from || '')}"></td><td><input type="date" data-b="${i}" data-k="to" value="${esc(b.to || '')}"></td><td><button class="btn small ghost" data-brm="${i}">&times;</button></td></tr>`).join('');
-      $$('[data-b]', brk).forEach((el) => el.onchange = () => { t.breaks[el.dataset.b][el.dataset.k] = el.value; });
-      $$('[data-brm]', brk).forEach((b) => b.onclick = () => { t.breaks.splice(Number(b.dataset.brm), 1); drawB(); });
-    };
-    drawS(); drawB();
-    $('#addses').onclick = () => { t.sessions.push({ day: 'Monday', start: '09:00', end: '15:00', unit: '', mode: 'Face to face' }); drawS(); };
-    $('#addbrk').onclick = () => { t.breaks.push({ label: 'Term break', from: '', to: '' }); drawB(); };
-    $('#cx').onclick = () => { edit = null; render(); };
-    $('#sv').onclick = async () => {
-      Object.assign(t, { name: $('#nm').value.trim(), course_code: $('#cc').value, location: $('#lo').value, start_date: $('#sd').value, end_date: $('#ed').value, notes: $('#no').value });
-      if (!t.name) return toast('Give the timetable a name', true);
-      const body = { name: t.name, course_code: t.course_code, location: t.location, start_date: t.start_date, end_date: t.end_date, notes: t.notes, sessions: t.sessions, breaks: t.breaks };
-      if (t.id) await api(`staff/timetables/${t.id}`, { method: 'PUT', body }); else await api('staff/timetables', { method: 'POST', body });
-      toast('Timetable saved'); route();
-    };
-    $('#del') && ($('#del').onclick = async () => { if (confirm('Delete this timetable? Students linked to it will no longer have a timetable.')) { await api(`staff/timetables/${t.id}`, { method: 'DELETE' }); route(); } });
-  };
-  render();
 }
 
 // ------------------------------------------------------------------ key dates (all students)
@@ -874,7 +781,7 @@ async function settingsView(_, qs) {
 
   if (tab === 'users') {
     const users = await api('staff/users');
-    el.innerHTML = `<div class="card-head"><div><h3 style="margin:0">Users and logins</h3><p class="muted small" style="margin:4px 0 0"><b>Master admin</b>: everything, including settings, users, API keys and deleting records. <b>Staff</b>: students, forms, marking, timetables, payment plans, key dates and reports.</p></div></div>
+    el.innerHTML = `<div class="card-head"><div><h3 style="margin:0">Users and logins</h3><p class="muted small" style="margin:4px 0 0"><b>Master admin</b>: everything, including settings, users, API keys and deleting records. <b>Staff</b>: students, forms, marking, payment plans, key dates and reports.</p></div></div>
       <div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Last sign in</th><th></th></tr></thead><tbody>
       ${users.map((u) => `<tr><td><b>${esc(u.name)}</b>${u.id === me.id ? ' <span class="badge">You</span>' : ''}</td><td>${esc(u.email)}</td>
         <td><select data-role="${u.id}"><option value="staff" ${u.role === 'staff' ? 'selected' : ''}>Staff</option><option value="master" ${u.role === 'master' ? 'selected' : ''}>Master admin</option></select></td>
